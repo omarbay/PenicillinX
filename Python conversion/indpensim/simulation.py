@@ -155,15 +155,17 @@ def default_controller(
             Fh = float(batch.Fh.y[k-2]) * 0.1
     else:  # Need heating
         if k == 1:
+            # MATLAB bug/feature: uses Fc.y(1) not Fh.y(1) for initial heating PID value
             Fh = pid_controller(
-                float(batch.Fh.y[0]), float(temp_err), float(temp_err1),
+                float(batch.Fc.y[0]), float(temp_err), float(temp_err1),
                 temp, temp1, temp2,
                 0, 1.5e3, 50, 0.05, 1, h
             )
             Fc = 0.0
         else:
+            # MATLAB line 147: uses Fc.y(k-1) not Fh.y(k-1)!
             Fh = pid_controller(
-                float(batch.Fh.y[k-2]), float(temp_err), float(temp_err1),
+                float(batch.Fc.y[k-2]), float(temp_err), float(temp_err1),
                 temp, temp1, temp2,
                 0, 1.5e3, 50, 0.05, 1, h
             )

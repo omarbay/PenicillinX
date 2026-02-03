@@ -7,8 +7,9 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
-from indpensim import indpensim
-from indpensim.core.types import InitialConditions, ControlFlags, DisturbanceArrays
+from indpensim.simulation import indpensim
+from indpensim.core.types import InitialConditions, ControlFlags
+from indpensim.disturbances.generator import DisturbanceArrays
 from indpensim.core.parameters import ModelParameters
 
 print("="*80)
@@ -94,7 +95,7 @@ result_batch = indpensim(
     params=params,
     ctrl_flags=ctrl_flags,
     disturbances=dist,
-    solver_type="rk4",
+    solver="rk4",
 )
 
 # Load MATLAB results
