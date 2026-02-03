@@ -1,0 +1,227 @@
+"""Sequential Batch Control (SBC) recipes for IndPenSim.
+
+Direct port of recipe tables from MATLAB fctrl_indpensim.m.
+
+SBC provides time-based setpoint profiles for manipulated variables:
+- Fs: Substrate feed rate
+- Fg: Aeration rate  
+- Foil: Oil feed rate
+- pressure: Vessel pressure
+- F_discharge: Discharge rate
+- Fw: Water injection rate
+- Fpaa: PAA feed rate
+"""
+
+from __future__ import annotations
+
+from typing import Dict, NamedTuple
+import jax.numpy as jnp
+
+
+class SBCRecipes(NamedTuple):
+    """Container for all SBC recipe tables.
+    
+    Each recipe is a dict mapping time step k to setpoint value.
+    """
+    
+    # Substrate feed rate [L/h]
+    # From fctrl_indpensim.m lines 178-180
+    Fs: Dict[int, float] = {
+        15: 8, 60: 15, 80: 30, 100: 75, 120: 150, 140: 30,
+        160: 37, 180: 43, 200: 47, 220: 51, 240: 57, 260: 61,
+        280: 65, 300: 72, 320: 76, 340: 80, 360: 84, 380: 90,
+        400: 116, 800: 90, 1750: 80,
+    }
+    
+    # Aeration rate [m³/h]
+    # From fctrl_indpensim.m lines 231-232
+    Fg: Dict[int, float] = {
+        40: 30, 100: 42, 200: 55, 450: 60, 1000: 75, 1250: 65, 1750: 60,
+    }
+    
+    # Oil feed rate [L/h]
+    # From fctrl_indpensim.m lines 219-220
+    Foil: Dict[int, float] = {
+        20: 22, 80: 30, 280: 35, 300: 34, 320: 33, 340: 32,
+        360: 31, 380: 30, 400: 29, 1750: 23,
+    }
+    
+    # Vessel pressure [bar]
+    # From fctrl_indpensim.m lines 243-244
+    pressure: Dict[int, float] = {
+        62.5: 0.6, 125: 0.7, 150: 0.8, 200: 0.9, 500: 1.1,
+        750: 1.0, 1000: 0.9, 1750: 0.9,
+    }
+    
+    # Discharge rate [L/h] (intermittent harvesting)
+    # From fctrl_indpensim.m lines 255-256
+    # Note: Negative in MATLAB, we store positive here
+    F_discharge: Dict[int, float] = {
+        500: 0, 510: 4000, 650: 0, 660: 4000, 750: 0, 760: 4000,
+        850: 0, 860: 4000, 950: 0, 960: 4000, 1050: 0, 1060: 4000,
+        1150: 0, 1160: 4000, 1250: 0, 1260: 4000, 1350: 0, 1360: 4000,
+        1750: 0,
+    }
+    
+    # Water injection rate [L/h]
+    # From fctrl_indpensim.m lines 267-268
+    Fw: Dict[int, float] = {
+        250: 0, 375: 500, 750: 100, 800: 0, 850: 400,
+        1000: 150, 1250: 250, 1350: 0, 1750: 100,
+    }
+    
+    # PAA feed rate [L/h]
+    # From fctrl_indpensim.m lines 279-280
+    Fpaa: Dict[int, float] = {
+        25: 5, 200: 0, 1000: 10, 1500: 4, 1750: 0,
+    }
+
+
+# Default recipes instance
+DEFAULT_RECIPES = SBCRecipes()
+
+
+def get_setpoint_from_recipe(recipe: Dict[int, float], k: int) -> float:
+    """Look up setpoint from recipe table.
+    
+    Finds the setpoint for the highest time step <= k.
+    
+    Args:
+        recipe: Dict mapping time step to setpoint
+        k: Current time step
+        
+    Returns:
+        Setpoint value for time step k
+        
+    Example:
+        >>> recipe = {10: 5.0, 50: 10.0, 100: 15.0}
+        >>> get_setpoint_from_recipe(recipe, 75)
+        10.0
+    """
+    sorted_times = sorted(recipe.keys())
+    
+    # Find the highest time step <= k
+    setpoint = recipe[sorted_times[-1]]  # Default to last value
+    for t in sorted_times:
+        if k <= t:
+            setpoint = recipe[t]
+            break
+    
+    return setpoint
+
+
+def get_fs_setpoint(k: int, recipes: SBCRecipes = DEFAULT_RECIPES) -> float:
+    """Get substrate feed rate setpoint.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        Fs setpoint [L/h]
+    """
+    return get_setpoint_from_recipe(recipes.Fs, k)
+
+
+def get_fg_setpoint(k: int, recipes: SBCRecipes = DEFAULT_RECIPES) -> float:
+    """Get aeration rate setpoint.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        Fg setpoint [m³/h]
+    """
+    return get_setpoint_from_recipe(recipes.Fg, k)
+
+
+def get_foil_setpoint(k: int, recipes: SBCRecipes = DEFAULT_RECIPES) -> float:
+    """Get oil feed rate setpoint.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        Foil setpoint [L/h]
+    """
+    return get_setpoint_from_recipe(recipes.Foil, k)
+
+
+def get_pressure_setpoint(k: int, recipes: SBCRecipes = DEFAULT_RECIPES) -> float:
+    """Get vessel pressure setpoint.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        Pressure setpoint [bar]
+    """
+    return get_setpoint_from_recipe(recipes.pressure, k)
+
+
+def get_discharge_setpoint(k: int, recipes: SBCRecipes = DEFAULT_RECIPES) -> float:
+    """Get discharge rate setpoint.
+    
+    Note: Returns negative value to match MATLAB convention.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        F_discharge setpoint [L/h] (negative)
+    """
+    return -get_setpoint_from_recipe(recipes.F_discharge, k)
+
+
+def get_fw_setpoint(k: int, recipes: SBCRecipes = DEFAULT_RECIPES) -> float:
+    """Get water injection rate setpoint.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        Fw setpoint [L/h]
+    """
+    return get_setpoint_from_recipe(recipes.Fw, k)
+
+
+def get_fpaa_setpoint(k: int, recipes: SBCRecipes = DEFAULT_RECIPES) -> float:
+    """Get PAA feed rate setpoint.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        Fpaa setpoint [L/h]
+    """
+    return get_setpoint_from_recipe(recipes.Fpaa, k)
+
+
+def get_sbc_inputs(
+    k: int,
+    recipes: SBCRecipes = DEFAULT_RECIPES,
+) -> Dict[str, float]:
+    """Get all SBC setpoints for a given time step.
+    
+    Args:
+        k: Current time step
+        recipes: SBC recipes (default: DEFAULT_RECIPES)
+        
+    Returns:
+        Dict with keys: Fs, Fg, Foil, pressure, F_discharge, Fw, Fpaa
+    """
+    return {
+        "Fs": get_fs_setpoint(k, recipes),
+        "Fg": get_fg_setpoint(k, recipes),
+        "Foil": get_foil_setpoint(k, recipes),
+        "pressure": get_pressure_setpoint(k, recipes),
+        "F_discharge": get_discharge_setpoint(k, recipes),
+        "Fw": get_fw_setpoint(k, recipes),
+        "Fpaa": get_fpaa_setpoint(k, recipes),
+    }
