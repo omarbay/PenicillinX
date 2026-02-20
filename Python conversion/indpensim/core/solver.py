@@ -20,6 +20,7 @@ import diffrax
 from indpensim.core.types import SimulationState, ControlInputs
 from indpensim.core.parameters import ModelParameters
 from indpensim.core.ode import compute_derivatives
+from indpensim.constants import ODE_SUBSTEPS, STATE_CLAMP_MIN
 
 
 def solve_step(
@@ -127,8 +128,8 @@ def solve_step(
     
     # Clamp negative values for numerical stability (matches MATLAB lines 216-220)
     # MATLAB: if y <= 0, y = 0.001.
-    y_final = jnp.where(y_final <= 0.0, 0.001, y_final)
-    
+    y_final = jnp.where(y_final <= 0.0, STATE_CLAMP_MIN, y_final)
+
     return SimulationState.from_array(y_final)
 
 
@@ -178,8 +179,8 @@ def solve_step_euler(
         t = t + h_ode
     
     # Clamp negative values
-    y = jnp.where(y <= 0.0, 0.001, y)
-    
+    y = jnp.where(y <= 0.0, STATE_CLAMP_MIN, y)
+
     return SimulationState.from_array(y)
 
 
@@ -241,6 +242,6 @@ def solve_step_rk4(
     (t_final, y_final), _ = jax.lax.scan(scan_fn, (t_start, y0), length=n_sub_steps)
     
     # Clamp negative values
-    y_final = jnp.where(y_final <= 0.0, 0.001, y_final)
-    
+    y_final = jnp.where(y_final <= 0.0, STATE_CLAMP_MIN, y_final)
+
     return SimulationState.from_array(y_final)

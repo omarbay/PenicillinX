@@ -31,10 +31,24 @@ from indpensim.core.types import (
 from indpensim.core.parameters import ModelParameters
 from indpensim.core.solver import solve_step, solve_step_rk4, solve_step_euler
 from indpensim.disturbances.generator import DisturbanceArrays
-from indpensim.control.pid import pid_controller
+from indpensim.control.pid import pid_controller_jax as pid_controller
 from indpensim.control.sbc import get_sbc_inputs
 from indpensim.control.faults import apply_faults
 from indpensim.analytics.raman import RamanModel
+from indpensim.constants import (
+    ODE_SUBSTEPS,
+    DO2_CHECK_THRESHOLD,
+    DO2_CLAMP_VALUE,
+    PH_DEADBAND,
+    PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD,
+    PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD,
+    TEMP_DEADBAND,
+    TEMP_U_MAX,
+    TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD,
+    TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD,
+    FLOW_MIN,
+    O2_INLET_FRACTION,
+)
 
 
 def default_controller(
@@ -88,33 +102,33 @@ def default_controller(
         ph2 = -jnp.log10(batch.pH.y[k-4]) if k > 3 else ph1
     
     # pH control logic
-    if ph_err >= -0.05:  # Need base
+    if ph_err >= -PH_DEADBAND:  # Need base
         if k == 1:
             Fb = pid_controller(
                 float(batch.Fb.y[0]), float(ph_err), float(ph_err1),
                 float(ph), float(ph1), float(ph2),
-                0, 225, 8e-2, 4e-5, 8, h
+                0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h
             )
         else:
             Fb = pid_controller(
                 float(batch.Fb.y[k-2]), float(ph_err), float(ph_err1),
                 float(ph), float(ph1), float(ph2),
-                0, 225, 8e-2, 4e-5, 8, h
+                0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h
             )
         Fa = 0.0
-    elif ph_err <= -0.05:  # Need acid
+    elif ph_err <= -PH_DEADBAND:  # Need acid
         if k == 1:
             Fa = pid_controller(
                 float(batch.Fa.y[0]), float(ph_err), float(ph_err1),
                 float(ph), float(ph1), float(ph2),
-                0, 225, 8e-2, 12.5, 0.125, h
+                0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h
             )
             Fb = 0.0
         else:
             Fa = pid_controller(
                 float(batch.Fa.y[k-2]), float(ph_err), float(ph_err1),
                 float(ph), float(ph1), float(ph2),
-                0, 225, 8e-2, 12.5, 0.125, h
+                0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h
             )
             Fb = float(batch.Fb.y[k-2]) * 0.5
     else:
@@ -138,19 +152,19 @@ def default_controller(
         temp2 = float(batch.T.y[k-4]) if k > 3 else temp1
     
     # Temperature control logic
-    if temp_err <= 0.05:  # Need cooling
+    if temp_err <= TEMP_DEADBAND:  # Need cooling
         if k == 1:
             Fc = pid_controller(
                 float(batch.Fc.y[0]), float(temp_err), float(temp_err1),
                 temp, temp1, temp2,
-                0, 1.5e3, -300, 1.6, 0.005, h
+                0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h
             )
             Fh = 0.0
         else:
             Fc = pid_controller(
                 float(batch.Fc.y[k-2]), float(temp_err), float(temp_err1),
                 temp, temp1, temp2,
-                0, 1.5e3, -300, 1.6, 0.005, h
+                0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h
             )
             Fh = float(batch.Fh.y[k-2]) * 0.1
     else:  # Need heating
@@ -159,7 +173,7 @@ def default_controller(
             Fh = pid_controller(
                 float(batch.Fc.y[0]), float(temp_err), float(temp_err1),
                 temp, temp1, temp2,
-                0, 1.5e3, 50, 0.05, 1, h
+                0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h
             )
             Fc = 0.0
         else:
@@ -167,13 +181,13 @@ def default_controller(
             Fh = pid_controller(
                 float(batch.Fc.y[k-2]), float(temp_err), float(temp_err1),
                 temp, temp1, temp2,
-                0, 1.5e3, 50, 0.05, 1, h
+                0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h
             )
             Fc = float(batch.Fc.y[k-2]) * 0.3
-    
-    # Ensure minimum values
-    Fc = max(Fc, 1e-4)
-    Fh = max(Fh, 1e-4)
+
+    # Ensure minimum values (MATLAB fctrl_indpensim.m lines 153-158)
+    Fc = max(Fc, FLOW_MIN)
+    Fh = max(Fh, FLOW_MIN)
     
     # Apply faults
     Fg, pressure, Fs, Fb, Fc, T_err, pH_err_sensor, fault = apply_faults(
@@ -230,10 +244,10 @@ def indpensim(
     """
     if controller is None:
         controller = default_controller
-    
+
     # Number of samples
     N = int(T / h)
-    h_ode = h / 20.0  # ODE step size (matches MATLAB: h/20)
+    h_ode = h / ODE_SUBSTEPS  # ODE sub-step size (matches MATLAB: h/20, indpensim.m line ~96)
     t = jnp.arange(0, T + h, h)  # Time vector
     
     # Create batch structure
@@ -346,10 +360,10 @@ def indpensim(
                     f"P={float(state.P):.4f}, V={float(state.V):.1f}"
                 )
         
-        # Clamp DO2 for stability (MATLAB lines 253-257)
-        if float(state.DO2) < 2.0:
+        # Clamp DO2 for stability (MATLAB indpensim.m lines 252-257)
+        if float(state.DO2) < DO2_CHECK_THRESHOLD:
             state = SimulationState(
-                S=state.S, DO2=jnp.array(1.0), O2=state.O2, P=state.P,
+                S=state.S, DO2=jnp.array(DO2_CLAMP_VALUE), O2=state.O2, P=state.P,
                 V=state.V, Wt=state.Wt, pH_H=state.pH_H, T=state.T,
                 Q=state.Q, viscosity=state.viscosity, culture_age=state.culture_age,
                 a0=state.a0, a1=state.a1, a3=state.a3, a4=state.a4,
@@ -425,17 +439,16 @@ def indpensim(
         batch = _update_channel(batch, "mu_P_calc", idx, float(state.mu_P_calc), t_val)
         batch = _update_channel(batch, "mu_X_calc", idx, float(state.mu_X_calc), t_val)
         
-        # OUR / CER
-        O_2_in = 0.204
+        # OUR / CER (oxygen uptake rate / carbon evolution rate)
         Fg_val = inputs.Fg
         O2_val = float(state.O2)
         CO2_val = float(state.CO2outgas)
         
         OUR = (32 * Fg_val / 22.4) * (
-            O_2_in - O2_val * (0.7902 / (1 - O2_val - CO2_val / 100.0 + 1e-10))
+            O2_INLET_FRACTION - O2_val * (0.7902 / (1 - O2_val - CO2_val / 100.0 + 1e-10))
         )
         CER = (44 * Fg_val / 22.4) * (
-            0.65 * CO2_val / 100.0 * (0.7902 / (1 - O_2_in - CO2_val / 100.0 + 1e-10) - 0.033)
+            0.65 * CO2_val / 100.0 * (0.7902 / (1 - O2_INLET_FRACTION - CO2_val / 100.0 + 1e-10) - 0.033)
         )
         
         batch = _update_channel(batch, "OUR", idx, OUR, t_val)
@@ -450,10 +463,10 @@ def indpensim(
         if raman_model is not None:
              # Split key for noise
              raman_key, subkey = jr.split(raman_key)
-             # Generate spectrum (not storing it yet as BatchData doesn't have 2D channel support basically)
-             # For parity we compute it, but in Type definitions we need a place to put it.
-             # The standard BatchData is 1D channels. MATLAB stores it in X.Raman_Spec.Intensity
-             # For now we just run the computation to ensure it works, but don't save to batch to avoid type errors
+             # TODO: BatchData.Channel only supports 1D arrays (one scalar per timestep).
+             # Raman spectra are 2D (2200 wavenumbers × N timesteps). Until Channel or a
+             # dedicated RamanData field supports 2D arrays, spectra are computed but discarded.
+             # MATLAB stores this in X.Raman_Spec.Intensity (indpensim.m lines ~370-395).
              _ = raman_model.generate_spectrum(subkey, state, k, h, T)
     
     return batch
@@ -485,6 +498,10 @@ def _update_channel(batch: BatchData, name: str, idx: int, y_val: float, t_val: 
         "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "nm", "phi0",
         "O2", "CO2outgas", "CO2_d", "OUR", "CER", "PAA", "NH3",
         "mu_P_calc", "mu_X_calc", "Fault_ref", "Control_ref", "Batch_ref",
+        # TODO: These offline measurement channels are allocated in BatchData but never
+        # populated in the simulation loop. MATLAB fctrl_indpensim.m computes them using
+        # Off_line_m (measurement interval) and Off_line_delay. Implement to match
+        # MATLAB lines ~320-340 in fctrl_indpensim.m.
         "P_offline", "X_offline", "PAA_offline", "NH3_offline", "Viscosity_offline",
     ]:
         if field == name:

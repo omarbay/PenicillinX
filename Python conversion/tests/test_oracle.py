@@ -3,6 +3,7 @@ import numpy as np
 import scipy.io as sio
 import jax
 import jax.numpy as jnp
+from pathlib import Path
 from typing import Dict
 
 
@@ -20,17 +21,15 @@ class TestOracle:
     
     @pytest.fixture
     def oracle_data(self):
-        """Load MATLAB oracle data.
-        
-        Requires 'oracle_data.mat' to be present in the tests directory or root.
-        If missing, skips the test.
+        """Load MATLAB oracle data from IndPenSim_V2.01/oracle_data.mat in the repo root.
+
+        If the file is not found, the test is skipped.
         """
+        oracle_path = Path(__file__).parent.parent.parent / "IndPenSim_V2.01" / "oracle_data.mat"
         try:
-            # Try root directory first (where oracle_runner.m likely saved it)
-            # User might run this from root
-            return sio.loadmat("d:/Dev_portfolio/bioprocess-orchestrator/IndPenSim_V2.01/oracle_data.mat", simplify_cells=True)
-        except getattr(FileNotFoundError, "error", OSError):
-            pytest.skip("oracle_data.mat not found. Run oracle_runner.m in MATLAB first.")
+            return sio.loadmat(str(oracle_path), simplify_cells=True)
+        except OSError:
+            pytest.skip(f"oracle_data.mat not found at {oracle_path}. Run oracle_runner.m in MATLAB first.")
 
     def test_oracle_parity(self, oracle_data):
         """Compare full batch simulation against MATLAB results."""

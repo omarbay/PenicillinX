@@ -1,5 +1,0 @@
-numpy
-pandas
-fastapi
-uvicorn
-pydantic
