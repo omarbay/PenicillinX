@@ -20,7 +20,7 @@ import diffrax
 from indpensim.core.types import SimulationState, ControlInputs
 from indpensim.core.parameters import ModelParameters
 from indpensim.core.ode import compute_derivatives
-from indpensim.constants import ODE_SUBSTEPS, STATE_CLAMP_MIN
+from indpensim.constants import ODE_SUBSTEPS, STATE_CLAMP_MIN, DO2_CHECK_THRESHOLD, DO2_CLAMP_VALUE
 
 
 def solve_step(
@@ -76,6 +76,7 @@ def solve_step(
             distPAA=disturbances[5],
             distTcin=disturbances[6],
             distO_2in=disturbances[7],
+            h_ode=h_ode,
         )
         return dy.to_array()
     
@@ -129,6 +130,10 @@ def solve_step(
     # Clamp negative values for numerical stability (matches MATLAB lines 216-220)
     # MATLAB: if y <= 0, y = 0.001.
     y_final = jnp.where(y_final <= 0.0, STATE_CLAMP_MIN, y_final)
+    # DO2 hard-clamp (MATLAB indpensim.m lines 252-257): index 1 is DO2
+    y_final = y_final.at[1].set(
+        jnp.where(y_final[1] < DO2_CHECK_THRESHOLD, DO2_CLAMP_VALUE, y_final[1])
+    )
 
     return SimulationState.from_array(y_final)
 
@@ -144,18 +149,14 @@ def solve_step_euler(
     dist_flag: int = 1,
     viscosity_flag: int = 0,
     disturbances: Tuple[float, ...] = (0.0,) * 8,
+    n_sub_steps: int = 20,
 ) -> SimulationState:
     """Simple Euler integration (for testing/debugging).
-    
-    Uses fixed-step forward Euler method.
-    Less accurate but simpler for debugging.
+
+    Uses fixed-step forward Euler method via jax.lax.scan for JIT compatibility.
     """
-    n_steps = int((t_end - t_start) / h_ode)
-    
-    y = state.to_array()
-    t = t_start
-    
-    for _ in range(n_steps):
+    def scan_fn(carry, _):
+        t, y = carry
         state_curr = SimulationState.from_array(y)
         dy = compute_derivatives(
             t=t,
@@ -173,15 +174,21 @@ def solve_step_euler(
             distPAA=disturbances[5],
             distTcin=disturbances[6],
             distO_2in=disturbances[7],
+            h_ode=h_ode,
         )
-        
-        y = y + h_ode * dy.to_array()
-        t = t + h_ode
-    
-    # Clamp negative values
-    y = jnp.where(y <= 0.0, STATE_CLAMP_MIN, y)
+        y_next = y + h_ode * dy.to_array()
+        return (t + h_ode, y_next), None
 
-    return SimulationState.from_array(y)
+    (_, y_final), _ = jax.lax.scan(scan_fn, (t_start, state.to_array()), length=n_sub_steps)
+
+    # Clamp negative values
+    y_final = jnp.where(y_final <= 0.0, STATE_CLAMP_MIN, y_final)
+    # DO2 hard-clamp (MATLAB indpensim.m lines 252-257): index 1 is DO2
+    y_final = y_final.at[1].set(
+        jnp.where(y_final[1] < DO2_CHECK_THRESHOLD, DO2_CLAMP_VALUE, y_final[1])
+    )
+
+    return SimulationState.from_array(y_final)
 
 
 def solve_step_rk4(
@@ -219,6 +226,7 @@ def solve_step_rk4(
             distPAA=disturbances[5],
             distTcin=disturbances[6],
             distO_2in=disturbances[7],
+            h_ode=h_ode,
         )
         return dy.to_array()
     
@@ -243,5 +251,9 @@ def solve_step_rk4(
     
     # Clamp negative values
     y_final = jnp.where(y_final <= 0.0, STATE_CLAMP_MIN, y_final)
+    # DO2 hard-clamp (MATLAB indpensim.m lines 252-257): index 1 is DO2
+    y_final = y_final.at[1].set(
+        jnp.where(y_final[1] < DO2_CHECK_THRESHOLD, DO2_CLAMP_VALUE, y_final[1])
+    )
 
     return SimulationState.from_array(y_final)

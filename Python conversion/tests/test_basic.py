@@ -63,103 +63,21 @@ class TestParameters:
         assert arr[1] == params.mux_max
 
 
-class TestPIDController:
-    """Test PID controller."""
-
-    def test_proportional_response(self):
-        from indpensim.control.pid import pid_controller
-
-        u = pid_controller(
-            uk1=50.0, ek=1.0, ek1=0.5,
-            yk=298.0, yk1=298.0, yk2=298.0,
-            u_min=0, u_max=100,
-            Kp=10.0, Ti=0.0, Td=0.0, h=0.2
-        )
-        # P = Kp * (ek - ek1) = 10 * (1.0 - 0.5) = 5; I=0 (Ti=0); D=0 (Td=0)
-        # u = 50.0 + 5.0 = 55.0
-        assert u == pytest.approx(55.0)
-
-    def test_integral_response(self):
-        from indpensim.control.pid import pid_controller
-
-        # Steady error, no change in error or PV -> only integral term fires
-        # I = ek * h / Ti = 1.0 * 0.2 / 10.0 = 0.02
-        # u = 50.0 + Kp * (0 + 0.02 + 0) = 50.0 + 1.0 * 0.02 = 50.02
-        u = pid_controller(
-            uk1=50.0, ek=1.0, ek1=1.0,
-            yk=298.0, yk1=298.0, yk2=298.0,
-            u_min=0, u_max=100,
-            Kp=1.0, Ti=10.0, Td=0.0, h=0.2
-        )
-        expected = 50.0 + 1.0 * (1.0 * 0.2 / 10.0)
-        assert u == pytest.approx(expected, rel=1e-9)
-
-    def test_derivative_response(self):
-        from indpensim.control.pid import pid_controller
-
-        # No error change, no integral, but PV has a non-linear step
-        # Second difference: yk - 2*yk1 + yk2 = 301 - 2*300 + 300 = 1
-        # D = -Td/h * 1 = -1.0/0.2 * 1 = -5.0
-        # u = 50.0 + Kp * D = 50.0 + 1.0 * (-5.0) = 45.0
-        u = pid_controller(
-            uk1=50.0, ek=0.0, ek1=0.0,
-            yk=301.0, yk1=300.0, yk2=300.0,
-            u_min=0, u_max=100,
-            Kp=1.0, Ti=0.0, Td=1.0, h=0.2
-        )
-        second_diff = 301.0 - 2 * 300.0 + 300.0
-        D = -(1.0 / 0.2) * second_diff
-        expected = 50.0 + 1.0 * D
-        assert u == pytest.approx(expected, rel=1e-9)
-
-    def test_saturation_upper(self):
-        from indpensim.control.pid import pid_controller
-
-        u = pid_controller(
-            uk1=95.0, ek=10.0, ek1=0.0,
-            yk=298.0, yk1=298.0, yk2=298.0,
-            u_min=0, u_max=100,
-            Kp=10.0, Ti=0.0, Td=0.0, h=0.2
-        )
-        assert u == 100.0  # Saturated at upper bound
-
-    def test_saturation_lower(self):
-        from indpensim.control.pid import pid_controller
-
-        # uk1=5, Kp=10, ek=-10 -> P = Kp*(ek - ek1) = 10*(-10) = -100 -> u = 5 - 100 = -95 -> clamped to 0
-        u = pid_controller(
-            uk1=5.0, ek=-10.0, ek1=0.0,
-            yk=298.0, yk1=298.0, yk2=298.0,
-            u_min=0, u_max=100,
-            Kp=10.0, Ti=0.0, Td=0.0, h=0.2
-        )
-        assert u == 0.0  # Saturated at lower bound
-
-    def test_disabled_integral_when_ti_zero(self):
-        from indpensim.control.pid import pid_controller
-
-        # Ti=0 should disable integral (avoid division by zero)
-        # Only proportional fires: P = ek - ek1 = 1 - 1 = 0 -> u unchanged
-        u = pid_controller(
-            uk1=50.0, ek=1.0, ek1=1.0,
-            yk=298.0, yk1=298.0, yk2=298.0,
-            u_min=0, u_max=100,
-            Kp=10.0, Ti=0.0, Td=0.0, h=0.2
-        )
-        assert u == pytest.approx(50.0)  # No proportional or integral change
-
-    def test_disabled_derivative_when_td_zero(self):
-        from indpensim.control.pid import pid_controller
-
-        # Td=0 should disable derivative even with non-constant PV
-        # Only proportional: P = 1 - 0 = 1 -> u = 50 + 10*1 = 60
-        u = pid_controller(
-            uk1=50.0, ek=1.0, ek1=0.0,
-            yk=301.0, yk1=300.0, yk2=299.0,
-            u_min=0, u_max=100,
-            Kp=10.0, Ti=0.0, Td=0.0, h=0.2
-        )
-        assert u == pytest.approx(60.0)
+@pytest.mark.parametrize("uk1,ek,ek1,yk,yk1,yk2,u_min,u_max,Kp,Ti,Td,h,expected", [
+    # (uk1,  ek,   ek1,  yk,   yk1,  yk2,  umin, umax, Kp,   Ti,   Td,  h,    expected)
+    (50.0,  1.0,  0.5, 298., 298., 298.,   0, 100, 10.0,  0.0,  0.0, 0.2,  55.0),    # proportional
+    (50.0,  1.0,  1.0, 298., 298., 298.,   0, 100,  1.0, 10.0,  0.0, 0.2, 50.02),    # integral
+    (50.0,  0.0,  0.0, 301., 300., 300.,   0, 100,  1.0,  0.0,  1.0, 0.2,  45.0),    # derivative
+    (95.0, 10.0,  0.0, 298., 298., 298.,   0, 100, 10.0,  0.0,  0.0, 0.2, 100.0),    # upper saturation
+    ( 5.0,-10.0,  0.0, 298., 298., 298.,   0, 100, 10.0,  0.0,  0.0, 0.2,   0.0),    # lower saturation
+    (50.0,  1.0,  1.0, 298., 298., 298.,   0, 100, 10.0,  0.0,  0.0, 0.2,  50.0),    # Ti=0 disables integral
+    (50.0,  1.0,  0.0, 301., 300., 299.,   0, 100, 10.0,  0.0,  0.0, 0.2,  60.0),    # Td=0 disables derivative
+], ids=["proportional", "integral", "derivative", "sat_upper", "sat_lower", "ti_zero", "td_zero"])
+def test_pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h, expected):
+    """Parametrized PID controller tests (incremental formulation)."""
+    from indpensim.control.pid import pid_controller
+    u = pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h)
+    assert u == pytest.approx(expected, rel=1e-9)
 
 
 class TestSBC:
@@ -205,7 +123,7 @@ class TestSBC:
         assert get_fg_setpoint(1) == pytest.approx(30.0)
         assert get_fg_setpoint(39) == pytest.approx(30.0)
         assert get_fg_setpoint(40) == pytest.approx(30.0)
-        assert get_fg_setpoint(41) == pytest.approx(42.0)  # jumps to key=100's value
+        assert get_fg_setpoint(41) == pytest.approx(42.0)
         # Beyond last key (1750 -> 60)
         assert get_fg_setpoint(2000) == pytest.approx(60.0)
 
@@ -283,16 +201,7 @@ class TestJAXConfiguration:
             a1=jnp.array(x0.a1),
             a3=jnp.array(x0.a3),
             a4=jnp.array(x0.a4),
-            n0=jnp.array(0.0),
-            n1=jnp.array(0.0),
-            n2=jnp.array(0.0),
-            n3=jnp.array(0.0),
-            n4=jnp.array(0.0),
-            n5=jnp.array(0.0),
-            n6=jnp.array(0.0),
-            n7=jnp.array(0.0),
-            n8=jnp.array(0.0),
-            n9=jnp.array(0.0),
+            n=jnp.zeros(10),
             nm=jnp.array(0.0),
             phi0=jnp.array(0.0),
             CO2outgas=jnp.array(x0.CO2outgas),
@@ -593,6 +502,197 @@ class TestFaults:
         assert pH_err > 0.0
         assert T_err == pytest.approx(0.0)
         assert fault
+
+
+@pytest.mark.parametrize("inhib_mode", [0, 1, 2])
+def test_simulate_batch_inhib_modes(inhib_mode):
+    """simulate_batch runs without NaN for all inhibition modes."""
+    from indpensim.api import simulate_batch
+
+    result = simulate_batch(batch_length=5.0, seed=42, inhib_mode=inhib_mode)
+    assert not bool(jnp.isnan(result.data.S.y).any())
+    assert float(result.data.V.y[-1]) > 0.0
+    assert float(result.data.S.y[-1]) >= 0.0
+
+
+class TestExportMethods:
+    """Tests for BatchResult.to_dataframe() and .to_dict()."""
+
+    def test_to_dataframe_columns(self):
+        import pandas as pd
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=1.0, seed=42)
+        df = result.to_dataframe()
+
+        assert isinstance(df, pd.DataFrame)
+        assert "time" in df.columns
+        for col in ["S", "P", "X", "V", "DO2", "pH", "T"]:
+            assert col in df.columns
+        assert len(df) == int(1.0 / 0.2)
+        assert jnp.allclose(jnp.array(df["S"].values), result.data.S.y)
+
+    def test_to_dict_structure(self):
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=1.0, seed=42)
+        d = result.to_dict()
+
+        assert "config" in d and "stats" in d and "data" in d
+        assert "S" in d["data"] and "P" in d["data"]
+
+
+class TestMultipleBatches:
+    """Tests for simulate_multiple_batches()."""
+
+    def test_batches_are_diverse(self):
+        from indpensim.api import simulate_multiple_batches
+
+        results = simulate_multiple_batches(3, base_seed=42, batch_length=1.0)
+        assert len(results) == 3
+        assert not bool(jnp.allclose(results[0].data.S.y, results[1].data.S.y))
+        assert not bool(jnp.allclose(results[1].data.S.y, results[2].data.S.y))
+
+    def test_reproducibility(self):
+        from indpensim.api import simulate_multiple_batches
+
+        r1 = simulate_multiple_batches(3, base_seed=7, batch_length=1.0)
+        r2 = simulate_multiple_batches(3, base_seed=7, batch_length=1.0)
+        assert bool(jnp.allclose(r1[0].data.S.y, r2[0].data.S.y))
+
+    def test_batch_numbers(self):
+        from indpensim.api import simulate_multiple_batches
+
+        results = simulate_multiple_batches(3, base_seed=42, batch_length=1.0)
+        for i, r in enumerate(results):
+            assert r.config.batch_number == i + 1
+
+
+class TestOfflineMeasurements:
+    """Tests for offline measurement channels (Issue 2)."""
+
+    def test_offline_channels_exist(self):
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=50.0, seed=42)
+        assert hasattr(result.data, "P_offline")
+        assert hasattr(result.data, "X_offline")
+        assert hasattr(result.data, "PAA_offline")
+        assert hasattr(result.data, "NH3_offline")
+        assert hasattr(result.data, "Viscosity_offline")
+
+    def test_offline_channels_nan_at_non_measurement_steps(self):
+        """Steps that are not measurement triggers should store NaN."""
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=50.0, seed=42)
+        p_offline = result.data.P_offline.y
+        # At least some values should be NaN (non-measurement steps)
+        assert bool(jnp.isnan(p_offline).any())
+
+    def test_offline_channels_populated_at_measurement_steps(self):
+        """Measurement steps should store the delayed online value."""
+        from indpensim.api import simulate_batch
+
+        Off_line_m = 12
+        Off_line_delay = 4
+        h = 0.2
+
+        result = simulate_batch(batch_length=50.0, seed=42)
+        p_offline = result.data.P_offline.y
+        p_online  = result.data.P.y
+        t_vals    = result.data.P_offline.t
+
+        # Find measurement indices and verify delayed match
+        for idx in range(Off_line_delay, len(p_offline)):
+            t = float(t_vals[idx])
+            if abs(t % Off_line_m) < h / 2.0:
+                assert not bool(jnp.isnan(p_offline[idx])), f"Expected non-NaN at t={t}"
+                assert bool(jnp.isclose(
+                    p_offline[idx], p_online[idx - Off_line_delay], rtol=1e-6
+                )), f"Offline value mismatch at t={t}"
+
+
+class TestCustomInputs:
+    """Tests for custom initial conditions and parameters."""
+
+    def test_custom_initial_conditions_used(self):
+        from indpensim.api import simulate_batch
+        from indpensim.core.types import InitialConditions
+
+        custom_x0 = InitialConditions(S=5.0)
+        result = simulate_batch(
+            batch_length=1.0, seed=42, custom_initial_conditions=custom_x0
+        )
+        # S should stay near 5.0 after just 0.2 h of integration
+        assert float(result.data.S.y[0]) == pytest.approx(5.0, rel=0.01)
+
+    def test_custom_parameters_used(self):
+        from indpensim.api import simulate_batch
+        from indpensim.core.parameters import create_default_parameters
+
+        custom_params = create_default_parameters()
+        result = simulate_batch(
+            batch_length=1.0, seed=42, custom_parameters=custom_params
+        )
+        assert result is not None
+        assert result.parameters is custom_params
+
+
+class TestParameterVariation:
+    """Tests for create_parameters_with_variation()."""
+
+    def test_different_keys_give_different_params(self):
+        from indpensim.core.parameters import create_parameters_with_variation
+
+        key1 = jr.PRNGKey(0)
+        key2 = jr.PRNGKey(1)
+        p1, *_ = create_parameters_with_variation(key1, 0.41, 0.041)
+        p2, *_ = create_parameters_with_variation(key2, 0.41, 0.041)
+        assert not bool(jnp.allclose(p1.to_array(), p2.to_array()))
+
+    def test_variation_array_length(self):
+        from indpensim.core.parameters import create_parameters_with_variation
+
+        p, *_ = create_parameters_with_variation(jr.PRNGKey(42), 0.41, 0.041)
+        assert len(p.to_array()) == 105
+
+    def test_variation_within_bounds(self):
+        from indpensim.core.parameters import (
+            create_parameters_with_variation,
+            create_default_parameters,
+        )
+
+        defaults = create_default_parameters()
+        p, *_ = create_parameters_with_variation(jr.PRNGKey(99), 0.41, 0.041)
+        assert abs(p.mux_max - defaults.mux_max) / defaults.mux_max < 0.5
+        assert abs(p.mu_p - defaults.mu_p) / defaults.mu_p < 0.5
+
+
+class TestPhysicsInvariants:
+    """Physics invariant checks and round-trip serialization."""
+
+    def test_simulation_state_round_trip(self):
+        from indpensim.core.types import InitialConditions, SimulationState
+
+        x0 = InitialConditions()
+        state = SimulationState.from_initial_conditions(x0)
+        arr = state.to_array()
+        state2 = SimulationState.from_array(arr)
+        assert bool(jnp.allclose(state.to_array(), state2.to_array()))
+
+    def test_states_in_physical_range(self):
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=50.0, seed=42)
+        # pH stored as H+ concentration; convert back for range check
+        pH_vals = -jnp.log10(jnp.maximum(result.data.pH.y, 1e-14))
+        assert bool((pH_vals >= 4.0).all() and (pH_vals <= 9.0).all()), \
+            "pH out of [4, 9]"
+        assert bool((result.data.T.y >= 290.0).all() and (result.data.T.y <= 312.0).all()), \
+            "T out of [290, 312] K"
+        assert bool((result.data.V.y > 0.0).all()), "Volume went non-positive"
+        assert bool((result.data.X.y >= 0.0).all()), "Biomass went negative"
 
 
 if __name__ == "__main__":

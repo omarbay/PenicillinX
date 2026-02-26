@@ -77,6 +77,3 @@ def pid_controller(
 
     return u
 
-
-# Backward-compatibility alias (previously the JAX version had a separate name)
-pid_controller_jax = pid_controller

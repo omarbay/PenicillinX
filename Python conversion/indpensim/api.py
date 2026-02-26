@@ -6,11 +6,15 @@ This is the main entry point for external users.
 
 from __future__ import annotations
 
+import logging
+import secrets
 from dataclasses import dataclass
 from typing import Literal, Optional, Dict, Any
 import jax.numpy as jnp
 import jax.random as jr
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 from indpensim.core.types import (
     InitialConditions,
@@ -158,6 +162,7 @@ def simulate_batch(
     custom_parameters: Optional[ModelParameters] = None,
     T_setpoint: float = 298.0,
     pH_setpoint: float = 6.5,
+    inhib_mode: int = 2,
 ) -> BatchResult:
     """Run a complete batch simulation.
     
@@ -187,7 +192,7 @@ def simulate_batch(
     """
     # Set up random key
     if seed is None:
-        seed = jr.randint(jr.PRNGKey(0), (), 0, 1000000)
+        seed = secrets.randbelow(1_000_000)
     key = jr.PRNGKey(seed)
     
     # Create configuration
@@ -202,6 +207,7 @@ def simulate_batch(
         raman_enabled=raman_enabled,
         T_setpoint=T_setpoint,
         pH_setpoint=pH_setpoint,
+        inhib_mode=inhib_mode,
     )
     
     # Create initial conditions
@@ -246,7 +252,7 @@ def simulate_batch(
         disturbances = create_zero_disturbances(batch_length, sampling_time)
     
     # Run simulation
-    print(f"Running IndPenSim batch {batch_number}...")
+    logger.info("Running IndPenSim batch %d...", batch_number)
     batch_data = indpensim(
         x0=x0,
         h=sampling_time,
@@ -260,10 +266,10 @@ def simulate_batch(
     # Compute statistics
     stats = compute_batch_statistics(batch_data, sampling_time)
     
-    # Print results
-    print(f"Penicillin harvested during batch: {stats.penicillin_harvested_during_batch/1000:.1f} kg")
-    print(f"Final penicillin yield at harvest: {stats.penicillin_harvested_end_of_batch/1000:.1f} kg")
-    print(f"Total penicillin: {stats.penicillin_yield_total/1000:.1f} kg")
+    # Log results
+    logger.info("Penicillin harvested during batch: %.1f kg", stats.penicillin_harvested_during_batch / 1000)
+    logger.info("Final penicillin yield at harvest: %.1f kg", stats.penicillin_harvested_end_of_batch / 1000)
+    logger.info("Total penicillin: %.1f kg", stats.penicillin_yield_total / 1000)
     
     return BatchResult(
         data=batch_data,

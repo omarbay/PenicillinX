@@ -47,6 +47,7 @@ def compute_derivatives(
     distPAA: float = 0.0,
     distTcin: float = 0.0,
     distO_2in: float = 0.0,
+    h_ode: float = 0.01,
 ) -> SimulationState:
     """Compute state derivatives for ODE integration.
     
@@ -61,6 +62,7 @@ def compute_derivatives(
         dist_flag: Disturbance flag (0=none, 1=enabled)
         viscosity_flag: Viscosity source (0=simulated, 1=input)
         distMuP-distO_2in: Disturbance values
+        h_ode: ODE sub-step size [h] (used for pH H+ balance)
         
     Returns:
         SimulationState containing derivatives (dy/dt)
@@ -87,10 +89,7 @@ def compute_derivatives(
     NH3 = state.NH3               # Nitrogen [mg/L]
     
     # Vacuole states
-    n = jnp.array([
-        state.n0, state.n1, state.n2, state.n3, state.n4,
-        state.n5, state.n6, state.n7, state.n8, state.n9,
-    ])
+    n = state.n
     nm = state.nm
     phi0 = state.phi0
     
@@ -353,14 +352,11 @@ def compute_derivatives(
     r_m0 = m_s * a0 / (K_diff_adj + s)
     
     # Vacuole volume calculation
-    # MATLAB: k=2:10, uses y(17:25) which are n0:n8
-    # Python: k=1:9, uses n[0:8] to match
-    phi = jnp.zeros(10)
-    phi = phi.at[0].set(phi0)
-    for k in range(1, 10):
-        r_mean_k = 1.5e-4 + (k - 1) * delta_r
-        phi = phi.at[k].set((4.0 * jnp.pi * r_mean_k**3 / 3.0) * n[k - 1] * delta_r)
-    
+    # MATLAB: k=2:10, uses y(17:25) which are n[0]:n[8]
+    # phi[0] = phi0; phi[k] = (4π r_mean_k³/3) * n[k-1] * delta_r for k=1..9
+    r_means = 1.5e-4 + jnp.arange(9) * delta_r
+    phi_new = (4.0 * jnp.pi * r_means**3 / 3.0) * n[:9] * delta_r
+    phi = jnp.concatenate([phi0[None], phi_new])
     v_2 = jnp.sum(phi)
     
     # Non-growing region density
@@ -384,20 +380,16 @@ def compute_derivatives(
     # n0 derivative
     dn0_dt = (mu_v * v_a1 / (K_v + s)) * (6.0 / jnp.pi) * (r_0 + delta_0)**(-3) - k_v * n[0]
     
-    # n1-n9 derivatives (finite difference)
-    dn_dt = jnp.zeros(10)
-    dn_dt = dn_dt.at[0].set(dn0_dt)
-    
-    for j in range(1, 9):
-        n_jp1 = n[j + 1] if j < 9 else n[j]
-        n_jm1 = n[j - 1]
-        n_j = n[j]
-        dn_dt = dn_dt.at[j].set(
-            -k_v * (n_jp1 - n_jm1) / (2.0 * delta_r) +
-            D * (n_jp1 - 2.0 * n_j + n_jm1) / delta_r**2
-        )
-    
-    # n9 (last)
+    # n derivatives (finite difference, vectorized)
+    # Central differences for interior; n[9] boundary handled separately below
+    n_fwd = jnp.concatenate([n[1:], n[-1:]])   # n[j+1]; last element repeated at boundary
+    n_bwd = jnp.concatenate([n[:1], n[:-1]])   # n[j-1]; first element repeated
+    dn_central = (
+        -k_v * (n_fwd - n_bwd) / (2.0 * delta_r)
+        + D * (n_fwd - 2.0 * n + n_bwd) / delta_r**2
+    )
+    dn_dt = dn_central.at[0].set(dn0_dt)
+    # n[9] boundary condition handled separately below
     dn_dt = dn_dt.at[9].set(
         -k_v * (n[9] - n[8]) / (2.0 * delta_r) +
         D * (n[9] - 2.0 * n[8] + n[7]) / delta_r**2
@@ -536,8 +528,7 @@ def compute_derivatives(
     ca = jnp.where(is_acidic, abc, -abc)
     
     # H+ balance
-    h_ode_step = 0.01  # ODE step size
-    B = (pH_H * V + ca * Fa * h_ode_step + cb * Fb * h_ode_step) / (V + Fb * h_ode_step + Fa * h_ode_step)
+    B = (pH_H * V + ca * Fa * h_ode + cb * Fb * h_ode) / (V + Fb * h_ode + Fa * h_ode)
     B = -B
     
     # pH derivative
@@ -655,16 +646,7 @@ def compute_derivatives(
         a1=da1_dt,
         a3=da3_dt,
         a4=da4_dt,
-        n0=dn_dt[0],
-        n1=dn_dt[1],
-        n2=dn_dt[2],
-        n3=dn_dt[3],
-        n4=dn_dt[4],
-        n5=dn_dt[5],
-        n6=dn_dt[6],
-        n7=dn_dt[7],
-        n8=dn_dt[8],
-        n9=dn_dt[9],
+        n=dn_dt,
         nm=dnm_dt,
         phi0=dphi0_dt,
         CO2outgas=dCO2outgas_dt,
