@@ -77,7 +77,7 @@ def test_pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h,
     """Parametrized PID controller tests (incremental formulation)."""
     from indpensim.control.pid import pid_controller
     u = pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h)
-    assert u == pytest.approx(expected, rel=1e-9)
+    assert float(u) == pytest.approx(expected, rel=1e-9)
 
 
 class TestSBC:

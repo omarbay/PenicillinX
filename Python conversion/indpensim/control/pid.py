@@ -14,6 +14,7 @@ this function is compatible with jax.grad and jax.lax.scan.
 from __future__ import annotations
 
 import jax.numpy as jnp
+from jax import Array
 
 
 def pid_controller(
@@ -29,7 +30,7 @@ def pid_controller(
     Ti: float,
     Td: float,
     h: float,
-) -> float:
+) -> Array:
     """Incremental PID controller with derivative on PV.
 
     Implements the control law:
@@ -62,12 +63,15 @@ def pid_controller(
     # Proportional component: P = e_k - e_{k-1}
     P = ek - ek1
 
+    Ti_nonzero = jnp.maximum(Ti, 1e-7)
+    h_nonzero = jnp.maximum(h, 1e-7)
+
     # Integral component: I = e_k * h / Ti  (disabled if Ti too small)
-    I = jnp.where(Ti > 1e-7, ek * h / Ti, 0.0)
+    I = jnp.where(Ti > 1e-7, ek * h / Ti_nonzero, 0.0)
 
     # Derivative component on PV: D = -Td/h * (y_k - 2*y_{k-1} + y_{k-2})
     # Negative sign because using PV instead of error (disabled if Td too small)
-    D = jnp.where(Td > 0.001, -Td / h * (yk - 2.0 * yk1 + yk2), 0.0)
+    D = jnp.where(Td > 0.001, -Td / h_nonzero * (yk - 2.0 * yk1 + yk2), 0.0)
 
     # Incremental control law
     u = uk1 + Kp * (P + I + D)
