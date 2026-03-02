@@ -127,7 +127,7 @@ class SimulationState(eqx.Module):
         Y(13) -> a1:          Biomass A1 [g/L]
         Y(14) -> a3:          Biomass A3 [g/L]
         Y(15) -> a4:          Biomass A4 [g/L]
-        Y(16-25) -> n0-n9:    Vacuole densities
+        Y(16-25) -> n[0]-n[9]: Vacuole densities
         Y(26) -> nm:          Max vacuole density
         Y(27) -> phi0:        Mean vacuole volume
         Y(28) -> CO2outgas:   CO2 off-gas [%]
@@ -157,17 +157,8 @@ class SimulationState(eqx.Module):
     a3: Float[Array, ""]
     a4: Float[Array, ""]
     
-    # Vacuole densities (n0-n9)
-    n0: Float[Array, ""]
-    n1: Float[Array, ""]
-    n2: Float[Array, ""]
-    n3: Float[Array, ""]
-    n4: Float[Array, ""]
-    n5: Float[Array, ""]
-    n6: Float[Array, ""]
-    n7: Float[Array, ""]
-    n8: Float[Array, ""]
-    n9: Float[Array, ""]
+    # Vacuole densities (10-bin population balance)
+    n: Float[Array, "10"]
     nm: Float[Array, ""]
     phi0: Float[Array, ""]
     
@@ -201,16 +192,7 @@ class SimulationState(eqx.Module):
             a1=jnp.array(x0.a1),
             a3=jnp.array(x0.a3),
             a4=jnp.array(x0.a4),
-            n0=jnp.array(0.0),
-            n1=jnp.array(0.0),
-            n2=jnp.array(0.0),
-            n3=jnp.array(0.0),
-            n4=jnp.array(0.0),
-            n5=jnp.array(0.0),
-            n6=jnp.array(0.0),
-            n7=jnp.array(0.0),
-            n8=jnp.array(0.0),
-            n9=jnp.array(0.0),
+            n=jnp.zeros(10),
             nm=jnp.array(0.0),
             phi0=jnp.array(0.0),
             CO2outgas=jnp.array(x0.CO2outgas),
@@ -223,18 +205,21 @@ class SimulationState(eqx.Module):
     
     def to_array(self) -> Float[Array, "33"]:
         """Convert state to flat array for ODE solver.
-        
+
         Order matches MATLAB Y(1:33).
         """
-        return jnp.array([
-            self.S, self.DO2, self.O2, self.P, self.V, self.Wt,
-            self.pH_H, self.T, self.Q, self.viscosity, self.culture_age,
-            self.a0, self.a1, self.a3, self.a4,
-            self.n0, self.n1, self.n2, self.n3, self.n4,
-            self.n5, self.n6, self.n7, self.n8, self.n9,
-            self.nm, self.phi0,
-            self.CO2outgas, self.CO2_d, self.PAA, self.NH3,
-            self.mu_P_calc, self.mu_X_calc,
+        return jnp.concatenate([
+            jnp.array([
+                self.S, self.DO2, self.O2, self.P, self.V, self.Wt,
+                self.pH_H, self.T, self.Q, self.viscosity, self.culture_age,
+                self.a0, self.a1, self.a3, self.a4,
+            ]),
+            self.n,  # indices 15-24
+            jnp.array([
+                self.nm, self.phi0,
+                self.CO2outgas, self.CO2_d, self.PAA, self.NH3,
+                self.mu_P_calc, self.mu_X_calc,
+            ]),
         ])
     
     @classmethod
@@ -247,8 +232,7 @@ class SimulationState(eqx.Module):
             S=y[0], DO2=y[1], O2=y[2], P=y[3], V=y[4], Wt=y[5],
             pH_H=y[6], T=y[7], Q=y[8], viscosity=y[9], culture_age=y[10],
             a0=y[11], a1=y[12], a3=y[13], a4=y[14],
-            n0=y[15], n1=y[16], n2=y[17], n3=y[18], n4=y[19],
-            n5=y[20], n6=y[21], n7=y[22], n8=y[23], n9=y[24],
+            n=y[15:25],
             nm=y[25], phi0=y[26],
             CO2outgas=y[27], CO2_d=y[28], PAA=y[29], NH3=y[30],
             mu_P_calc=y[31], mu_X_calc=y[32],
