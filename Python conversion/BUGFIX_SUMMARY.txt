@@ -1,0 +1,208 @@
+IndPenSim Python/JAX Port -- Bug Fix Summary
+==============================================
+From "simulation produces NaN" to "10/10 tests passing, full 230h oracle parity with MATLAB"
+
+
+WHAT THIS IS
+------------
+We ported the IndPenSim V2.01 MATLAB simulator (33-state ODE for industrial penicillin
+fermentation) to Python using JAX + diffrax. The initial port compiled and ran but
+produced NaN within the first few timesteps. This document covers every bug that was
+found and fixed to get from that state to a fully passing test suite.
+
+
+THE BUGS (in roughly the order they were found and fixed)
+---------------------------------------------------------
+
+Bug B -- Viscosity operator precedence (ode.py, viscosity section)
+
+  The viscosity derivative had a parenthesization error. The MATLAB formula groups
+  terms differently than how it was originally transcribed. The Python version was
+  computing the wrong viscosity rate, which feeds back into kLa (oxygen transfer)
+  and from there into every growth-related variable. This was one of the NaN sources
+  since bad viscosity -> bad kLa -> DO2 goes negative -> NaN cascades.
+
+
+Bug C -- pH hydroxide transform (ode.py, pH section)
+
+  The pH ODE works in hydrogen ion concentration internally, but the formula for
+  OH- concentration was wrong. MATLAB computes OH- = Kw / H+ and uses that in the
+  buffer/acid-base terms. The Python version had the transform inverted, which made
+  the pH derivative blow up. Another direct NaN source.
+
+
+Bug D -- Artificial temperature inhibition clamp (ode.py, inhibition section)
+
+  There was a hard clamp on the temperature inhibition factor that doesn't exist in
+  the MATLAB code. It was capping T_inhib at 1.0, which is wrong because T_inhib
+  should be allowed to exceed 1 when temperature is above optimal. Removing it
+  matched MATLAB behavior.
+
+
+Bug E -- Artificial DO2 upper clamp in solver (solver.py + constants.py)
+
+  After each ODE integration step, there was code clamping DO2 to a maximum of 100%.
+  MATLAB only clamps DO2 from below (if DO2 < 2, set it to 1). The upper clamp was
+  artificially limiting oxygen dynamics and masking equation errors. Removed.
+
+
+Bug F -- Solver tolerances too tight (solver.py)
+
+  The diffrax PID step controller had been set to very tight tolerances (rtol=1e-8,
+  atol=1e-10) that were causing the adaptive solver to take tiny steps and eventually
+  stall or produce bad solutions. Reset to rtol=1e-3, atol=1e-6 which matches
+  reasonable ODE solver defaults and lets the solver work properly.
+
+
+Bug 1 -- Missing DO2 dilution term (ode.py, oxygen section)
+
+  The dissolved oxygen derivative was missing a dilution term. MATLAB line 463:
+
+    dy(2) = OUR + OTR - (y(2)*dilution/y(5))
+
+  Our code had:
+
+    dDO2_dt = OUR + OTR
+
+  The missing "- DO2 * dilution / V" term is small per step (~0.01 mg/L/h) but it
+  is systematic. Over 1150 steps it biases DO2 upward, which changes oxygen inhibition,
+  which changes growth rates, which compounds exponentially.
+
+
+Bug 2 -- mu_P_calc and mu_X_calc not zeroed between steps (simulation.py)
+
+  MATLAB (indpensim.m lines 163-164) resets state positions 32 and 33 to zero before
+  each ODE integration call. These are "output-only" slots: the ODE writes the current
+  growth rate as a derivative (dy(32) = mu_p, dy(33) = mu_e), and after integration
+  the result is the average growth rate over that interval.
+
+  Our code was carrying forward the previous step's value. Since d(mu_X_calc)/dt = mu_e,
+  the integral was accumulating across steps instead of starting fresh each time. This
+  corrupted the mu_X decline protection logic that checks the recent history of
+  mu_X_calc to decide when to terminate the batch.
+
+  Fixed by zeroing both fields before each ODE call.
+
+
+Bug 3 -- Pincer test loading pH scale as H+ concentration (test_pincer.py)
+
+  The MATLAB oracle data stores pH as pH-scale values (e.g. 6.5) because indpensim.m
+  post-processes it: X.pH.y = -log10(X.pH.y). But our pincer test was loading those
+  values directly as H+ concentration, so it was feeding 6.5 into a formula that
+  expects something like 3.16e-7. This made every single inhibition term nonsensical
+  and invalidated all pincer test results. It also caused the earlier "Fg/60 bug" to
+  appear real when it was actually fine -- the test was just computing garbage because
+  pH was wrong by 7 orders of magnitude.
+
+  Fixed by converting: pH_H = 10^(-pH_value_from_oracle).
+
+
+Bug 4 -- Oracle test comparing H+ vs pH scale (test_oracle.py)
+
+  Same root issue as Bug 3 but in the oracle parity test. Python stores raw H+
+  concentration internally. MATLAB's saved oracle data has pH-scale values. The test
+  was comparing 3e-7 against 6.5 and calling it a match failure.
+
+  Fixed by converting Python's H+ to pH scale before comparison:
+  py_pH = -log10(max(result.pH.y, 1e-14))
+
+
+OUR sign convention (ode.py, oxygen section)
+
+  Not really a "bug" since it was mathematically equivalent, but worth noting. MATLAB
+  defines OUR with a leading negative sign:
+
+    OUR = (-X_1)*Y_O2_X - m_O2_X*X_t - dP_dt*Y_O2_P
+    dy(2) = OUR + OTR - dilution_term
+
+  We had it as positive OUR subtracted:
+
+    OUR = X_1*Y_O2_X + m_O2_X*X_t + dP_dt*Y_O2_P
+    dDO2_dt = OTR - OUR - dilution_term
+
+  Same math, but we changed it to match MATLAB exactly to avoid any confusion during
+  future audits.
+
+
+THE SOLVER ISSUE (the final piece)
+-----------------------------------
+
+After all equation bugs were fixed, the simulation still diverged badly when using
+our RK4 solver with 20 fixed sub-steps per 0.2h sampling interval. Substrate (S)
+ended at ~73 instead of MATLAB's 0.002. The first 10 steps matched to 5+ significant
+figures, then error grew exponentially. Classic solver drift.
+
+Root cause: this system is mildly stiff. The heat equation involves near-cancellation
+of two large terms (~396,000 heat generation vs ~384,000 cooling, net ~12,000). A
+fixed-step RK4 with only 20 steps per interval introduces enough per-step error in
+that cancellation that it compounds over 1150 intervals into total trajectory
+divergence.
+
+MATLAB uses ode45 (adaptive Dormand-Prince). Switching our solver to diffrax's Dopri5
+(same algorithm, adaptive step size) immediately resolved the divergence. S went from
+73 to 0.00156 (MATLAB: 0.001559).
+
+RK4 is still available for quick debugging but the oracle test and smoke test both
+use dopri5 now.
+
+
+FALSE ALARMS
+------------
+
+Fg/60 division: Early in debugging, there was a theory that we were dividing Fg by
+60 when we shouldn't be. Turned out all four implementations (MATLAB, PenSimPy, C++,
+ours) do this division. The pincer test that "confirmed" the bug was broken because
+of Bug 3 (pH loaded wrong), which made the entire derivative comparison meaningless.
+
+ChatGPT suggested two equation changes (X_1 = r_b0 + r_e1 - r_d4, and
+mu_X_calc = r_e1/(a0+1e-12)). Both were wrong. X_1 must include all four morphological
+form derivatives including their dilution terms, not just the raw reaction rates.
+mu_X_calc is simply mu_e per MATLAB line 570. Both were reverted.
+
+
+ACCURACY COMPARED TO MATLAB
+----------------------------
+
+Test suite: 10 tests, all passing.
+
+Oracle parity test (test_oracle.py):
+  Runs a full deterministic 230h batch (1150 timesteps at h=0.2h) with zero
+  disturbances, recipe-based substrate control, full inhibition kinetics, and PID
+  temperature/pH control. Compares every timestep against MATLAB ode45 output saved
+  in oracle_data.mat.
+
+  State variables (S, P, X, V, DO2, pH, T, O2, CO2outgas): 3% relative tolerance,
+  1e-2 absolute tolerance. All 1150 points pass for all channels.
+
+  Feed inputs (Fs, Fg): 3% tolerance. These are recipe-driven so they match tightly.
+
+  PID control outputs (Fc, Fh -- cooling water and heating): 10% relative tolerance,
+  0.5 absolute tolerance. These are looser because PID amplifies small trajectory
+  differences near switching points (deadband crossings at +/-0.05 pH or +/-0.5K).
+  The underlying trajectories are accurate; the PID outputs are just sensitive to
+  exact timing of when the error crosses the deadband threshold.
+
+  In practice most points are well within 1% error. The 3% tolerance accommodates the
+  handful of points (typically 5-11 out of 1150) near control switching transients
+  where the two adaptive solvers (MATLAB ode45 vs diffrax Dopri5) take slightly
+  different internal step sequences.
+
+Derivative comparison tests (test_pincer.py, TestDerivatives):
+  At t=10h, 50h, 100h, 150h, loads the exact MATLAB state and computes all 33
+  derivatives in Python. Compares against finite-difference estimates from the MATLAB
+  trajectory. At t=10h (where finite difference is most accurate), all non-excluded
+  channels match within 10%. Channels excluded from hard assertions: T and Q (heat
+  equation involves near-cancellation of ~400k terms, making finite difference
+  unreliable), mu_P and mu_X (MATLAB resets these to 0 each step so FD doesn't
+  measure a real derivative), pH_H (nonlinear 10^-pH transform amplifies FD error).
+  Later time points are informational only.
+
+Smoke test (test_pincer.py, TestSmoke):
+  First 50 steps of S, DO2, T, P at 3% tolerance. Quick sanity check that nothing
+  is grossly wrong.
+
+Bottom line: the Python/JAX port reproduces MATLAB's ode45 output to within 1-3% across
+all state variables for the full 230h batch. The equations in ode.py are line-for-line
+identical to indpensim_ode.m. The remaining small differences are purely from solver
+numerics (two different implementations of the same Dormand-Prince algorithm with
+slightly different adaptive step selection).
