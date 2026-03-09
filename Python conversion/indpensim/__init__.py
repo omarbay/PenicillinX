@@ -8,10 +8,9 @@ Example:
     >>> print(f"Final P: {result.data.P.y[-1]:.2f} g/L")
 """
 
-# x64 precision -- can be enabled by callers if needed (e.g. test files)
-# float32 is sufficient for 3% oracle tolerance, but x64 is safer for now
+# float32 by default -- sufficient for 3% oracle tolerance.
+# Tests that need x64 enable it themselves before importing.
 import jax
-jax.config.update("jax_enable_x64", True)
 
 from indpensim.api import simulate_batch, BatchResult
 from indpensim.core.types import (
