@@ -8,8 +8,8 @@ Example:
     >>> print(f"Final P: {result.data.P.y[-1]:.2f} g/L")
 """
 
-# CRITICAL: Enable x64 precision BEFORE any JAX operations
-# This must be done at module import time to ensure all JAX arrays use float64
+# x64 precision -- can be enabled by callers if needed (e.g. test files)
+# float32 is sufficient for 3% oracle tolerance, but x64 is safer for now
 import jax
 jax.config.update("jax_enable_x64", True)
 

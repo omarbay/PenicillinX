@@ -110,7 +110,7 @@ def solve_step(
         dtmin=h_ode / 100.0,
         dtmax=h_ode,
     )
-    
+
     # Solve
     solution = diffrax.diffeqsolve(
         term,
@@ -121,7 +121,7 @@ def solve_step(
         y0=y0,
         stepsize_controller=stepsize_controller,
         saveat=diffrax.SaveAt(t1=True),
-        max_steps=40000,
+        max_steps=200,
     )
     
     # Extract final state
