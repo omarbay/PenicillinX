@@ -10,6 +10,7 @@ import logging
 import secrets
 from dataclasses import dataclass
 from typing import Literal, Optional, Dict, Any
+import jax
 import jax.numpy as jnp
 import jax.random as jr
 import pandas as pd
@@ -32,7 +33,14 @@ from indpensim.disturbances.generator import (
     generate_disturbances_simple,
     create_zero_disturbances,
 )
-from indpensim.simulation import indpensim, compute_batch_statistics
+import numpy as np
+from indpensim.simulation import (
+    indpensim,
+    compute_batch_statistics,
+    _prepare_scan_inputs,
+    _run_scan_batched,
+    _assemble_batch_data,
+)
 
 
 @dataclass
@@ -260,7 +268,7 @@ def simulate_batch(
         params=params,
         ctrl_flags=ctrl_flags,
         disturbances=disturbances,
-        solver="rk4",
+        solver="dopri5",
     )
     
     # Compute statistics
@@ -283,19 +291,161 @@ def simulate_batch(
 def simulate_multiple_batches(
     n_batches: int,
     base_seed: int = 42,
+    batch_length: float = 230.0,
+    sampling_time: float = 0.2,
+    control_strategy: str = "recipe",
+    faults: int = 0,
+    disturbances_enabled: bool = True,
+    T_setpoint: float = 298.0,
+    pH_setpoint: float = 6.5,
+    inhib_mode: int = 2,
+    solver: str = "dopri5",
+) -> list[BatchResult]:
+    """Run multiple batch simulations in parallel using jax.vmap.
+
+    All batches share the same configuration (batch_length, faults, etc.)
+    but get unique seeds, initial conditions, parameters, and disturbances.
+
+    Args:
+        n_batches: Number of batches to simulate.
+        base_seed: Starting seed (default: 42). Batch i gets seed base_seed + i.
+        batch_length: Total simulation time in hours (default: 230).
+        sampling_time: Sample interval in hours (default: 0.2).
+        control_strategy: "recipe" for SBC or "operator" (default: "recipe").
+        faults: Fault type 0-8 (default: 0).
+        disturbances_enabled: Include process disturbances (default: True).
+        T_setpoint: Temperature setpoint [K] (default: 298).
+        pH_setpoint: pH setpoint (default: 6.5).
+        inhib_mode: Inhibition mode 0-2 (default: 2).
+        solver: ODE solver type (default: "dopri5").
+
+    Returns:
+        List of BatchResult objects (one per batch).
+    """
+    import time
+
+    # Shared control flags (same for all batches)
+    ctrl_flags = ControlFlags(
+        SBC=0 if control_strategy == "recipe" else 1,
+        PRBS=1 if control_strategy == "operator" else 0,
+        Fixed_Batch_length=0,
+        IC=0,
+        Inhib=inhib_mode,
+        Dis=1 if disturbances_enabled else 0,
+        Faults=faults,
+        Vis=0,
+        Raman_spec=0,
+        T_sp=T_setpoint,
+        pH_sp=pH_setpoint,
+        Off_line_m=12,
+        Off_line_delay=4,
+        Batch_Num=1,  # placeholder, overridden per result
+    )
+
+    # ---- Pre-generate per-batch inputs ----
+    carries = []
+    xs_list = []
+    params_list = []
+    x0_list = []
+    configs = []
+
+    N = int(batch_length / sampling_time)
+
+    for i in range(n_batches):
+        seed = base_seed + i
+        key = jr.PRNGKey(seed)
+
+        key, subkey = jr.split(key)
+        x0 = create_randomized_initial_conditions(subkey)
+
+        key, subkey = jr.split(key)
+        params, _, _, _ = create_parameters_with_variation(subkey, x0.mux, x0.mup)
+
+        if disturbances_enabled:
+            key, subkey = jr.split(key)
+            dist = generate_disturbances_simple(subkey, batch_length, sampling_time)
+        else:
+            dist = create_zero_disturbances(batch_length, sampling_time)
+
+        carry, xs, t_ends, _, h_ode = _prepare_scan_inputs(
+            x0, sampling_time, batch_length, params, ctrl_flags, dist,
+        )
+
+        carries.append(carry)
+        xs_list.append(xs)
+        params_list.append(params)
+        x0_list.append(x0)
+        configs.append(SimulationConfig(
+            batch_number=i + 1,
+            batch_length=batch_length,
+            sampling_time=sampling_time,
+            seed=seed,
+            control_strategy=control_strategy,
+            faults=faults,
+            disturbances_enabled=disturbances_enabled,
+            T_setpoint=T_setpoint,
+            pH_setpoint=pH_setpoint,
+            inhib_mode=inhib_mode,
+        ))
+
+    # ---- Stack along batch dimension (axis 0) ----
+    # carry is a tuple of arrays — stack each element
+    carry_batched = tuple(
+        jnp.stack([c[j] for c in carries]) for j in range(len(carries[0]))
+    )
+
+    # xs is a dict of arrays — stack each key
+    xs_batched = {
+        k: jnp.stack([xs_list[i][k] for i in range(n_batches)])
+        for k in xs_list[0].keys()
+    }
+
+    # params is an equinox module — use jax.tree.map to stack
+    params_batched = jax.tree.map(
+        lambda *vals: jnp.stack(vals), *params_list
+    )
+
+    # ---- Run vmapped scan ----
+    logger.info("Running %d batches with vmap...", n_batches)
+    t0 = time.perf_counter()
+    _, outputs_batched = _run_scan_batched(
+        carry_batched, xs_batched, params_batched,
+        jnp.array(sampling_time), jnp.array(h_ode),
+        jnp.array(pH_setpoint), jnp.array(T_setpoint),
+        inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
+        vis_flag=ctrl_flags.Vis, solver_type=solver,
+    )
+    # Block until computation finishes (JAX is async)
+    outputs_batched.block_until_ready()
+    elapsed = time.perf_counter() - t0
+    logger.info("vmap done in %.1fs (%.2fs/batch)", elapsed, elapsed / n_batches)
+
+    # ---- Slice outputs and assemble per-batch results ----
+    results = []
+    for i in range(n_batches):
+        batch_data = _assemble_batch_data(
+            outputs_batched[i], t_ends, N, sampling_time, ctrl_flags,
+        )
+        stats = compute_batch_statistics(batch_data, sampling_time)
+        results.append(BatchResult(
+            data=batch_data,
+            stats=stats,
+            config=configs[i],
+            initial_conditions=x0_list[i],
+            parameters=params_list[i],
+        ))
+
+    return results
+
+
+def simulate_multiple_batches_sequential(
+    n_batches: int,
+    base_seed: int = 42,
     **kwargs,
 ) -> list[BatchResult]:
-    """Run multiple batch simulations.
-    
-    Each batch gets a unique seed based on base_seed + batch_number.
-    
-    Args:
-        n_batches: Number of batches to simulate
-        base_seed: Starting seed (default: 42)
-        **kwargs: Additional arguments passed to simulate_batch
-        
-    Returns:
-        List of BatchResult objects.
+    """Run multiple batches sequentially (legacy, no vmap).
+
+    Useful for debugging or when batches need different configurations.
     """
     results = []
     for i in range(n_batches):
@@ -305,5 +455,4 @@ def simulate_multiple_batches(
             **kwargs,
         )
         results.append(result)
-    
     return results

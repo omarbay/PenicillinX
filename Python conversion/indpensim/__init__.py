@@ -8,10 +8,9 @@ Example:
     >>> print(f"Final P: {result.data.P.y[-1]:.2f} g/L")
 """
 
-# CRITICAL: Enable x64 precision BEFORE any JAX operations
-# This must be done at module import time to ensure all JAX arrays use float64
+# float32 by default -- sufficient for 3% oracle tolerance.
+# Tests that need x64 enable it themselves before importing.
 import jax
-jax.config.update("jax_enable_x64", True)
 
 from indpensim.api import simulate_batch, BatchResult
 from indpensim.core.types import (

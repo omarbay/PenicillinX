@@ -103,14 +103,17 @@ def solve_step(
     # Initial condition
     y0 = state.to_array()
     
-    # Step controller
-    stepsize_controller = diffrax.PIDController(
-        rtol=1e-3,
-        atol=1e-6,
-        dtmin=h_ode / 100.0,
-        dtmax=h_ode,
-    )
-    
+    # Step controller — adaptive for solvers with error estimates, constant for Euler
+    if solver_type == "euler":
+        stepsize_controller = diffrax.ConstantStepSize()
+    else:
+        stepsize_controller = diffrax.PIDController(
+            rtol=1e-3,
+            atol=1e-6,
+            dtmin=h_ode / 100.0,
+            dtmax=h_ode,
+        )
+
     # Solve
     solution = diffrax.diffeqsolve(
         term,
@@ -121,7 +124,7 @@ def solve_step(
         y0=y0,
         stepsize_controller=stepsize_controller,
         saveat=diffrax.SaveAt(t1=True),
-        max_steps=40000,
+        max_steps=100 if solver_type != "euler" else 16**4,
     )
     
     # Extract final state

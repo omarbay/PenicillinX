@@ -6,6 +6,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 from pathlib import Path
 from typing import Dict
+import time
 
 
 from indpensim.core.types import (
@@ -115,6 +116,7 @@ class TestOracle:
         
         # Using "rk4" for stability and speed (oracle_runner used ode45, but RK4 is more stable for this stiff system)
         
+        t_start = time.perf_counter()
         result_batch = indpensim(
             x0=x0,
             h=h,
@@ -124,6 +126,8 @@ class TestOracle:
             disturbances=dist,
             solver="dopri5",  # Match MATLAB ode45 (adaptive Dormand-Prince)
         )
+        t_elapsed = time.perf_counter() - t_start
+        print(f"\n=== Oracle sim completed in {t_elapsed:.1f}s ===")
         
         # 7. Compare Results
         # RTOL/ATOL: 1% tolerance is decent given different solver implementations (MATLAB ode45 vs JAX Dopri5)
