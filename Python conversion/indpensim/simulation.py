@@ -148,10 +148,9 @@ def _precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
 # Module-level scan runner (JIT-compiled and cached)
 # ============================================================
 
-@functools.partial(jax.jit, static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type"])
-def _run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp,
-              inhib_flag, dist_flag, vis_flag, solver_type):
-    """JIT-compiled scan runner. Module-level for JIT cache reuse."""
+def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
+               inhib_flag, dist_flag, vis_flag, solver_type):
+    """Core scan logic. Not JIT'd directly — wrapped by _run_scan and _run_scan_batched."""
 
     def scan_body(carry, x):
         (state_arr, mux_max, pH_H_hist, T_hist,
@@ -306,6 +305,39 @@ def _run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp,
     return jax.lax.scan(scan_body, carry, xs)
 
 
+# Single-batch JIT wrapper (existing behavior)
+@functools.partial(jax.jit, static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type"])
+def _run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp,
+              inhib_flag, dist_flag, vis_flag, solver_type):
+    """JIT-compiled single-batch scan. Module-level for cache reuse."""
+    return _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
+                      inhib_flag, dist_flag, vis_flag, solver_type)
+
+
+# Multi-batch vmap wrapper
+# in_axes: carry(0), xs(0), params(0) are batched; scalars are broadcast(None)
+@functools.partial(jax.jit, static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type"])
+def _run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp,
+                      inhib_flag, dist_flag, vis_flag, solver_type):
+    """JIT-compiled vmapped scan over B batches.
+
+    Args have leading batch dimension B on carry, xs, params.
+    Scalars (h, h_ode, pH_sp, T_sp) are broadcast.
+    Returns (final_carry, outputs) with leading B dimension.
+    """
+    vmapped = jax.vmap(
+        functools.partial(
+            _scan_core,
+            inhib_flag=inhib_flag,
+            dist_flag=dist_flag,
+            vis_flag=vis_flag,
+            solver_type=solver_type,
+        ),
+        in_axes=(0, 0, 0, None, None, None, None),  # carry, xs, params, h, h_ode, pH_sp, T_sp
+    )
+    return vmapped(carry, xs, params, h, h_ode, pH_sp, T_sp)
+
+
 # ============================================================
 # BatchData assembly (construct directly, no mutations)
 # ============================================================
@@ -420,34 +452,17 @@ def _assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
 
 
 # ============================================================
-# Main simulation
+# Carry / xs preparation (shared by single-batch and vmap paths)
 # ============================================================
 
-def indpensim(
-    x0: InitialConditions,
-    h: float,
-    T: float,
-    params: ModelParameters,
-    ctrl_flags: ControlFlags,
-    disturbances: Optional[DisturbanceArrays] = None,
-    controller: Optional[Callable] = None,
-    solver: str = "rk4",
-) -> BatchData:
-    """Main simulation function.
+def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances):
+    """Build carry, xs, and t_ends for a single batch.
 
-    Uses jax.lax.scan for the timestep loop. Falls back to a Python
-    loop if a custom controller is provided.
+    Returns (carry_init, xs, t_ends, N, h_ode).
     """
-    # Custom controller -> fall back to legacy Python loop
-    if controller is not None:
-        return _indpensim_python_loop(
-            x0, h, T, params, ctrl_flags, disturbances, controller, solver,
-        )
-
     N = int(T / h)
     h_ode = h / ODE_SUBSTEPS
 
-    # ----- Pre-compute recipes, faults, disturbances -----
     recipes = _precompute_all_recipes(N)
     faults  = _precompute_fault_arrays(N, ctrl_flags.Faults)
 
@@ -461,16 +476,14 @@ def indpensim(
             disturbances.distPAA[1:N + 1],
             disturbances.distTcin[1:N + 1],
             disturbances.distO_2in[1:N + 1],
-        ], axis=1)  # (N, 8)
+        ], axis=1)
     else:
         dist_arr = jnp.zeros((N, 8))
 
-    # Time arrays
     t_all    = jnp.arange(0, T + h, h)
     t_starts = t_all[:N]
     t_ends   = t_all[1:N + 1]
 
-    # ----- Build xs (per-step inputs to scan) -----
     xs = {
         "t_start":  t_starts,
         "t_end":    t_ends,
@@ -497,28 +510,56 @@ def indpensim(
         "fault_flag":            jnp.array(faults["fault_flag"], dtype=jnp.bool_),
     }
 
-    # ----- Initialize carry -----
     state = SimulationState.from_initial_conditions(x0)
-    state_arr = state.to_array()  # (33,)
+    state_arr = state.to_array()
 
     pH_H_init = state_arr[6]
     T_init    = state_arr[7]
 
     carry_init = (
-        state_arr,                                                   # 0: state (33,)
-        jnp.array(params.mux_max),                                   # 1: mux_max
-        jnp.array([pH_H_init, pH_H_init, pH_H_init]),               # 2: pH_H_hist (3,)
-        jnp.array([T_init, T_init, T_init]),                         # 3: T_hist (3,)
-        jnp.array(1e-4),                                             # 4: Fc_prev
-        jnp.array(1e-4),                                             # 5: Fh_prev
-        jnp.array(0.0),                                              # 6: Fb_prev
-        jnp.array(0.0),                                              # 7: Fa_prev
-        jnp.zeros(66),                                               # 8: muX_hist (66,)
-        jnp.array(1, dtype=jnp.int32),                               # 9: k (1-indexed)
+        state_arr,
+        jnp.array(params.mux_max),
+        jnp.array([pH_H_init, pH_H_init, pH_H_init]),
+        jnp.array([T_init, T_init, T_init]),
+        jnp.array(1e-4),
+        jnp.array(1e-4),
+        jnp.array(0.0),
+        jnp.array(0.0),
+        jnp.zeros(66),
+        jnp.array(1, dtype=jnp.int32),
     )
 
-    # ----- Run scan -----
-    print("Compiling simulation...", flush=True)
+    return carry_init, xs, t_ends, N, h_ode
+
+
+# ============================================================
+# Main simulation
+# ============================================================
+
+def indpensim(
+    x0: InitialConditions,
+    h: float,
+    T: float,
+    params: ModelParameters,
+    ctrl_flags: ControlFlags,
+    disturbances: Optional[DisturbanceArrays] = None,
+    controller: Optional[Callable] = None,
+    solver: str = "dopri5",
+) -> BatchData:
+    """Main simulation function.
+
+    Uses jax.lax.scan for the timestep loop. Falls back to a Python
+    loop if a custom controller is provided.
+    """
+    if controller is not None:
+        return _indpensim_python_loop(
+            x0, h, T, params, ctrl_flags, disturbances, controller, solver,
+        )
+
+    carry_init, xs, t_ends, N, h_ode = _prepare_scan_inputs(
+        x0, h, T, params, ctrl_flags, disturbances,
+    )
+
     final_carry, outputs = _run_scan(
         carry_init, xs, params,
         jnp.array(h), jnp.array(h_ode),
@@ -526,9 +567,7 @@ def indpensim(
         inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
         vis_flag=ctrl_flags.Vis, solver_type=solver,
     )
-    print("Done.", flush=True)
 
-    # ----- Assemble BatchData -----
     return _assemble_batch_data(outputs, t_ends, N, h, ctrl_flags)
 
 
@@ -544,7 +583,7 @@ def _indpensim_python_loop(
     ctrl_flags: ControlFlags,
     disturbances: Optional[DisturbanceArrays] = None,
     controller: Optional[Callable] = None,
-    solver: str = "rk4",
+    solver: str = "dopri5",
 ) -> BatchData:
     """Python-loop simulation for custom controllers."""
     if controller is None:
