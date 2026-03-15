@@ -91,7 +91,7 @@ def solve_step(
         solver = diffrax.Euler()
     else:
         solver = diffrax.Dopri5()
-    
+
     # Create ODE term
     term = diffrax.ODETerm(ode_fn)
     
@@ -124,7 +124,7 @@ def solve_step(
         y0=y0,
         stepsize_controller=stepsize_controller,
         saveat=diffrax.SaveAt(t1=True),
-        max_steps=100 if solver_type != "euler" else 16**4,
+        max_steps=500 if solver_type != "euler" else 16**4,
     )
     
     # Extract final state

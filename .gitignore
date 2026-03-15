@@ -6,3 +6,6 @@
 /Python conversion/indpensim/analytics/__pycache__
 /Python conversion/indpensim/control/__pycache__
 README.md
+/Python conversion/.claude
+/Python conversion/orchestrator/__pycache__
+*.csv
