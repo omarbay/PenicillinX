@@ -9,3 +9,5 @@ README.md
 /Python conversion/.claude
 /Python conversion/orchestrator/__pycache__
 *.csv
+**/__pycache__
+venv/
