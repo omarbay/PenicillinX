@@ -49,6 +49,12 @@ docs = [
     "mkdocs-material>=9.0.0",
     "mkdocstrings[python]>=0.24.0",
 ]
+mcp = [
+    "mcp>=1.0.0",
+]
+orchestrator = [
+    "mcp>=1.0.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator"
@@ -56,7 +62,7 @@ Documentation = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator#r
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["indpensim*"]
+include = ["indpensim*", "orchestrator*"]
 
 [tool.black]
 line-length = 88
