@@ -104,14 +104,34 @@ def start_batch(
     298K (25°C). The batch runs for the specified duration in 12-minute
     intervals (0.2h sampling time).
 
+    **Fault system overview (two independent systems):**
+
+    MATLAB faults (set here at batch start via `faults` param):
+    - Hardcoded time windows that fire automatically at predetermined steps.
+    - Cannot be injected, modified, or cleared mid-run.
+    - To disable: use restore() with clear_matlab_faults=True.
+    - Use for: reproducible benchmark scenarios, standardized testing.
+
+    Custom faults (injected mid-run via inject_fault()):
+    - Injected at any time, configurable severity/timing/duration.
+    - Can be cleared with clear_fault() at any time.
+    - Use for: ad-hoc failure testing, agent training scenarios.
+
+    Both fault systems persist through ALL stepping tools (advance_time,
+    run_to_hour, run_to_completion). When both are active on the same
+    variable, custom faults override MATLAB faults (last-write-wins).
+    On different variables, they coexist independently.
+
     Args:
         batch_length: Total batch duration in hours (default 230h = ~9.6 days).
             Typical industrial penicillin batches run 150-300h.
         seed: Random seed for reproducible results. Controls initial conditions,
             model parameter variations, and process disturbances.
-        faults: Fault scenario (0=none, 1=aeration stuck, 2=pressure drop,
-            3=substrate feed stuck, 4=base pump stuck, 5=coolant failure,
+        faults: MATLAB fault scenario (0=none, 1=aeration stuck, 2=pressure
+            drop, 3=substrate feed stuck, 4=base pump stuck, 5=coolant failure,
             6=all of above, 7=temperature sensor drift, 8=pH sensor drift).
+            These fire at predetermined time windows and persist for the entire
+            batch. Use get_faults() to check when windows are active.
 
     Returns:
         Dict with session_id, initial observation, and action space info.
@@ -124,7 +144,18 @@ def start_batch(
     env = sessions.get(session_id)
     obs = env.reset(seed=seed)
 
-    return {
+    # Log batch start event
+    stepper = env._stepper
+    stepper.event_log.append({
+        "step": 0,
+        "time_hours": 0.0,
+        "event": "batch_started",
+        "batch_length": batch_length,
+        "seed": env.config.seed,
+        "matlab_faults": faults,
+    })
+
+    result = {
         "session_id": session_id,
         "observation": obs.to_dict(),
         "action_space": FermentationEnv.action_space_info(),
@@ -135,6 +166,21 @@ def start_batch(
             "seed": env.config.seed,
         },
     }
+
+    # Include fault info if faults are configured
+    if faults != 0:
+        from indpensim.control.faults import _FAULT_DESCRIPTIONS
+        result["fault_info"] = {
+            "type": faults,
+            "description": _FAULT_DESCRIPTIONS.get(faults, f"fault type {faults}"),
+            "note": (
+                "MATLAB faults activate at predetermined time windows. "
+                "Use get_faults() to check if a fault is currently active. "
+                "Use inject_fault() to add custom faults at specific times."
+            ),
+        }
+
+    return result
 
 
 @mcp.tool()
@@ -203,6 +249,12 @@ def run_to_completion(
 
     Use this when you're satisfied with the current settings and want to
     see the final outcome without further intervention.
+
+    **Fault persistence:** Both MATLAB faults and custom faults remain
+    active throughout run_to_completion. MATLAB faults fire at their
+    predetermined windows; custom faults apply at every step where they
+    are active. To run fault-free, call clear_fault() before this, or
+    restore a snapshot with clear_faults=True / clear_matlab_faults=True.
 
     Args:
         session_id: Session ID from start_batch.
@@ -286,6 +338,12 @@ def run_to_hour(
     Any control overrides are held constant for all steps.
     If the batch is already past target_hour, returns current state.
 
+    **Fault persistence:** Both MATLAB faults and custom faults remain
+    active throughout run_to_hour. If a fault activates mid-way (e.g.,
+    a custom fault with at_hour=80 while running to hour 100), it will
+    take effect at its scheduled time. Your control overrides are applied
+    first, then any active faults override the affected variables.
+
     Args:
         session_id: Session ID from start_batch.
         target_hour: Target simulation time [hours].
@@ -347,17 +405,63 @@ def observe_batch(session_id: str) -> dict:
     - pH outside 5.5-7.5 → stress on culture
     - Penicillin growth rate (mu_p) → indicates production phase health
 
+    **Fault transparency:** If any MATLAB or custom faults are currently
+    active, the response includes `fault_warnings` listing which variables
+    are being overridden and `affected_variables` showing which actuators
+    or sensors are compromised. Check these before trusting setpoint
+    overrides — a stuck valve means your recipe changes have no effect
+    on that variable.
+
     Args:
         session_id: Session ID from start_batch.
     """
     env = sessions.get(session_id)
     obs = env.get_observation()
     recipe = env.get_recipe_defaults()
+    stepper = env._stepper
 
-    return {
+    result = {
         "observation": obs.to_dict(),
         "recipe_defaults": recipe,
     }
+
+    # Fault transparency: warn if any faults are overriding setpoints
+    from indpensim.control.faults import get_fault_info as _info
+    fault_info = _info(
+        k=stepper.k,
+        matlab_fault_type=stepper.ctrl_flags.Faults,
+        custom_faults=stepper.custom_faults,
+    )
+    if fault_info["any_fault_active"]:
+        warnings = []
+        for mf in fault_info["matlab_active"]:
+            var = mf["variable"]
+            if var in ("T_error", "pH_error"):
+                warnings.append(
+                    f"Sensor fault active: {mf['description']} "
+                    f"(current error: {mf.get('current_error', '?')})"
+                )
+            else:
+                warnings.append(
+                    f"⚠ {var} override ineffective: {mf['description']} "
+                    f"— valve stuck at {mf['stuck_value']}"
+                )
+        for cf in fault_info["custom_faults"]:
+            var = cf["variable"]
+            if cf["fault_type"] == "sensor_drift":
+                warnings.append(
+                    f"Sensor drift active on {var}: "
+                    f"current drift = {cf.get('current_drift', '?')}"
+                )
+            else:
+                warnings.append(
+                    f"⚠ {var} override ineffective: {cf['description']} "
+                    f"— stuck at {cf['stuck_value']}"
+                )
+        result["fault_warnings"] = warnings
+        result["affected_variables"] = fault_info["affected_variables"]
+
+    return result
 
 
 @mcp.tool()
@@ -752,6 +856,13 @@ def advance_time(
     Each step = 12 minutes (0.2 hours). You can specify either n_steps
     or hours (hours is converted to steps automatically).
 
+    **Fault persistence:** Both MATLAB faults and custom faults remain
+    active throughout all steps of advance_time. Faults override your
+    control arguments on affected variables (last-write-wins). If a
+    delayed custom fault activates mid-advance, it takes effect at its
+    scheduled step. Use get_faults() or observe_batch() to check which
+    variables are currently overridden.
+
     Examples:
     - advance_time(sid, hours=10) → skip 10 hours on autopilot
     - advance_time(sid, hours=10, substrate_rate=90) → hold Fs=90 L/h for 10h
@@ -1010,7 +1121,16 @@ def set_recipe(
     run_to_hour, and run_to_completion. This is the recommended way to
     make lasting setpoint changes.
 
+    **Interaction with faults:** If an active fault (MATLAB or custom) is
+    overriding the same variable you're setting here, the fault wins.
+    Your recipe override is applied first, but the fault overrides it in
+    the same step. The response includes `fault_warnings` listing any
+    variables where your override is ineffective due to active faults.
+    Clear the fault first (clear_fault or restore with clear flags) to
+    regain control of the affected variable.
+
     Set clear=True to remove all overrides and revert to the default recipe.
+    Note: clear=True only removes recipe overrides, not faults.
 
     Args:
         session_id: Session ID from start_batch.
@@ -1059,11 +1179,39 @@ def set_recipe(
     current.update(new_overrides)
     env.set_recipe(current)
 
-    return {
+    # Log event
+    obs = env.get_observation()
+    stepper = env._stepper
+
+    # Warn if any overridden variables are affected by active faults
+    from indpensim.control.faults import get_fault_info as _info
+    fault_info = _info(stepper.k, stepper.ctrl_flags.Faults, stepper.custom_faults)
+    ineffective = []
+    for var in new_overrides:
+        if var in fault_info["affected_variables"]:
+            ineffective.append(var)
+
+    stepper.event_log.append({
+        "step": stepper.k,
+        "time_hours": obs.time_hours,
+        "event": "recipe_override_applied",
+        "overrides": new_overrides,
+        "ineffective_due_to_fault": ineffective,
+    })
+
+    result = {
         "overrides": current,
         "effective_recipe": env.get_recipe_defaults(),
         "message": f"Recipe updated: {list(new_overrides.keys())} overridden.",
     }
+
+    if ineffective:
+        result["fault_warnings"] = [
+            f"⚠ Override on '{v}' may be ineffective — active fault on this variable"
+            for v in ineffective
+        ]
+
+    return result
 
 
 # ============================================================
@@ -1075,9 +1223,14 @@ def set_recipe(
 def snapshot(session_id: str, name: str) -> dict:
     """Save the current reactor state so you can branch from it later.
 
-    Creates a deep copy of the entire simulation state at this moment.
-    Use restore() to return to this point and try a different strategy,
-    without re-running everything from the beginning.
+    Creates a deep copy of the entire simulation state at this moment,
+    including all custom faults, MATLAB fault configuration, recipe
+    overrides, and event log. Use restore() to return to this point
+    and try a different strategy without re-running from the beginning.
+
+    The snapshot is an independent copy — modifying the original session
+    (injecting faults, changing recipes) does NOT affect the snapshot.
+    Similarly, restoring from a snapshot creates a new independent session.
 
     Example workflow:
     1. Run batch to hour 100
@@ -1085,6 +1238,12 @@ def snapshot(session_id: str, name: str) -> dict:
     3. Try strategy A, observe results
     4. restore("hour100") → new session at hour 100
     5. Try strategy B, compare
+
+    Example fault A/B testing:
+    1. Run batch to hour 50, inject fault
+    2. snapshot(sid, "with_fault")
+    3. restore("with_fault", clear_faults=True) → fault-free reference
+    4. Run both to completion, compare yields
 
     Args:
         session_id: Session ID to snapshot.
@@ -1111,14 +1270,41 @@ def snapshot(session_id: str, name: str) -> dict:
 
 
 @mcp.tool()
-def restore(name: str) -> dict:
+def restore(
+    name: str,
+    clear_faults: bool = False,
+    clear_matlab_faults: bool = False,
+) -> dict:
     """Restore a saved snapshot as a new session.
 
     Creates a new session branching from the saved state. The original
-    session is unaffected. Use this to explore "what if" scenarios.
+    session and snapshot are unaffected. Use this to explore "what if"
+    scenarios or create fault-free reference branches.
+
+    **This is the ONLY way to clear MATLAB faults.** MATLAB faults cannot
+    be cleared with clear_fault() — they are hardcoded in the simulation
+    config. Use restore(name, clear_matlab_faults=True) to branch into a
+    session where MATLAB faults no longer fire.
+
+    **Clear behavior persists:** Faults cleared during restore stay cleared
+    for the entire restored session. The cleared state persists through
+    all subsequent advance_time, run_to_hour, and run_to_completion calls.
+
+    Combinations:
+    - clear_faults=True: Remove all custom faults, keep MATLAB faults.
+    - clear_matlab_faults=True: Disable MATLAB faults, keep custom faults.
+    - Both True: Completely fault-free branch from snapshot state.
+    - Both False (default): Exact copy including all faults.
 
     Args:
         name: Snapshot name from a previous snapshot() call.
+        clear_faults: If True, remove all custom faults from the restored
+            session. The restored batch continues without any runtime-injected
+            faults. MATLAB faults (from start_batch) are unaffected unless
+            clear_matlab_faults is also True.
+        clear_matlab_faults: If True, also disable MATLAB faults (sets
+            fault type to 0). Combined with clear_faults=True, this creates
+            a completely fault-free branch from the snapshot state.
 
     Returns:
         New session_id and the restored observation.
@@ -1134,9 +1320,33 @@ def restore(name: str) -> dict:
     new_env = sessions.get(new_sid)
     new_env._stepper = copy.deepcopy(stepper_copy)
 
-    obs = new_env.get_observation()
+    stepper = new_env._stepper
 
-    return {
+    faults_cleared = []
+    if clear_faults and stepper.custom_faults:
+        faults_cleared = [f.fault_id for f in stepper.custom_faults]
+        stepper.custom_faults.clear()
+
+    matlab_cleared = False
+    if clear_matlab_faults and stepper.ctrl_flags.Faults != 0:
+        matlab_cleared = True
+        import equinox as eqx
+        stepper.ctrl_flags = eqx.tree_at(
+            lambda f: f.Faults, stepper.ctrl_flags, 0
+        )
+
+    # Log the restore event
+    obs = new_env.get_observation()
+    stepper.event_log.append({
+        "step": stepper.k,
+        "time_hours": obs.time_hours,
+        "event": "restored_from_snapshot",
+        "snapshot_name": name,
+        "custom_faults_cleared": faults_cleared,
+        "matlab_faults_cleared": matlab_cleared,
+    })
+
+    result = {
         "session_id": new_sid,
         "restored_from": name,
         "original_session": original_sid,
@@ -1145,6 +1355,13 @@ def restore(name: str) -> dict:
         "observation": obs.to_dict(),
         "message": f"Restored '{name}' as new session. t={obs.time_hours:.1f}h.",
     }
+
+    if faults_cleared:
+        result["custom_faults_cleared"] = faults_cleared
+    if matlab_cleared:
+        result["matlab_faults_cleared"] = True
+
+    return result
 
 
 @mcp.tool()
@@ -1167,6 +1384,278 @@ def list_snapshots() -> dict:
             "biomass": obs_dict["biomass"],
         })
     return {"n_snapshots": len(results), "snapshots": results}
+
+
+# ============================================================
+# Fault injection tools
+# ============================================================
+
+
+@mcp.tool()
+def inject_fault(
+    session_id: str,
+    variable: str,
+    stuck_value: float,
+    fault_type: str = "stuck",
+    at_hour: Optional[float] = None,
+    duration_hours: Optional[float] = None,
+    ramp_hours: Optional[float] = None,
+    description: str = "",
+) -> dict:
+    """Inject a custom fault into a running batch at any time.
+
+    Unlike MATLAB faults (set at start_batch, hardcoded windows), custom
+    faults can be injected, cleared, or timed mid-run. They layer on top
+    of any MATLAB faults.
+
+    **Persistence:** Once injected, the fault persists through ALL stepping
+    tools (advance_time, run_to_hour, run_to_completion) until it naturally
+    expires (duration_hours) or is explicitly cleared with clear_fault().
+    Faults survive across any number of step calls.
+
+    **Stacking with MATLAB faults:** Custom faults are applied AFTER MATLAB
+    faults in each simulation step. On the same variable, custom overrides
+    MATLAB (last-write-wins). On different variables, they coexist
+    independently. Clearing a custom fault does NOT affect MATLAB faults.
+
+    **Actuator stuck faults** (fault_type="stuck"):
+    Override a control valve or pump to a fixed value, simulating
+    mechanical failure. The agent's setpoints and PID output are
+    silently ignored for that actuator — just like a real stuck valve.
+
+    Valid variables: Fg (aeration), Fs (substrate feed), Fb (base pump),
+    Fc (coolant), pressure (backpressure valve).
+
+    **Sensor drift faults** (fault_type="sensor_drift"):
+    Add a gradually increasing error to temperature or pH readings.
+    The PID controller sees wrong values and compensates incorrectly.
+
+    Valid variables: T_error (temperature drift in K),
+    pH_error (pH drift in pH units).
+
+    Examples:
+    - Aeration valve stuck at 20 m³/min right now:
+      inject_fault(sid, "Fg", 20.0)
+    - Substrate pump fails at hour 80 for 10 hours:
+      inject_fault(sid, "Fs", 2.0, at_hour=80, duration_hours=10)
+    - pH sensor drifts +0.3 over 40 hours starting at hour 100:
+      inject_fault(sid, "pH_error", 0.3, fault_type="sensor_drift",
+                   at_hour=100, ramp_hours=40)
+
+    Args:
+        session_id: Session ID from start_batch.
+        variable: Actuator or sensor to fault. Actuator stuck: Fg, Fs,
+            Fb, Fc, pressure. Sensor drift: T_error, pH_error.
+        stuck_value: Value the actuator is stuck at, or max sensor drift.
+        fault_type: "stuck" (default) or "sensor_drift".
+        at_hour: Hour to activate fault. None = activate immediately.
+        duration_hours: How long the fault lasts [hours]. None = permanent
+            (until cleared with clear_fault).
+        ramp_hours: For sensor_drift only — hours over which the drift
+            ramps from 0 to stuck_value. None = instant.
+        description: Human-readable label for this fault.
+
+    Returns:
+        Fault details including fault_id (needed for clear_fault).
+    """
+    env = sessions.get(session_id)
+    stepper = env._stepper
+    h = stepper.h
+
+    # Convert hours to steps
+    start_step = None
+    if at_hour is not None:
+        start_step = max(1, int(at_hour / h))
+
+    end_step = None
+    if duration_hours is not None:
+        base = start_step if start_step is not None else stepper.k
+        end_step = base + int(duration_hours / h)
+
+    ramp_steps = 1
+    if ramp_hours is not None:
+        ramp_steps = max(1, int(ramp_hours / h))
+
+    from indpensim.control.faults import inject_custom_fault as _inject
+    fault = _inject(
+        stepper.custom_faults,
+        fault_type=fault_type,
+        variable=variable,
+        stuck_value=stuck_value,
+        start_step=start_step,
+        end_step=end_step,
+        ramp_steps=ramp_steps,
+        description=description,
+    )
+
+    # Log event
+    obs = env.get_observation()
+    stepper.event_log.append({
+        "step": stepper.k,
+        "time_hours": obs.time_hours,
+        "event": "fault_injected",
+        "fault_id": fault.fault_id,
+        "variable": variable,
+        "stuck_value": stuck_value,
+        "fault_type": fault_type,
+        "activates_at_step": start_step,
+        "deactivates_at_step": end_step,
+        "description": fault.description,
+    })
+
+    activate_hour = (start_step * h) if start_step else obs.time_hours
+    deactivate_hour = (end_step * h) if end_step else None
+
+    return {
+        "fault_id": fault.fault_id,
+        "variable": variable,
+        "stuck_value": stuck_value,
+        "fault_type": fault_type,
+        "activates_at_hour": activate_hour,
+        "deactivates_at_hour": deactivate_hour,
+        "active_now": fault.is_active(stepper.k),
+        "total_custom_faults": len(stepper.custom_faults),
+        "message": f"Fault '{fault.fault_id}' injected: {fault.description}",
+    }
+
+
+@mcp.tool()
+def clear_fault(
+    session_id: str,
+    fault_id: Optional[str] = None,
+    variable: Optional[str] = None,
+) -> dict:
+    """Clear (remove) a custom fault from a running batch.
+
+    Simulates a repair — the actuator or sensor returns to normal
+    operation from the next simulation step onward. The clear takes
+    effect immediately and persists: the fault will not re-appear in
+    subsequent advance_time, run_to_hour, or run_to_completion calls.
+
+    Specify either fault_id (from inject_fault response) to clear one
+    fault, or variable to clear all faults on that actuator. With neither,
+    clears ALL custom faults.
+
+    **Does NOT affect MATLAB faults.** MATLAB faults (types 0-8 set at
+    start_batch) are hardcoded scenarios that always run their full time
+    windows. To disable MATLAB faults, use restore() with
+    clear_matlab_faults=True to create a new fault-free branch.
+
+    **Stacking behavior after clear:** If a MATLAB fault is also active on
+    the same variable, clearing the custom fault will NOT restore normal
+    operation — the MATLAB fault will still override that variable during
+    its active window.
+
+    Args:
+        session_id: Session ID from start_batch.
+        fault_id: Specific fault ID to clear (from inject_fault response).
+        variable: Clear all custom faults on this variable (e.g. "Fg").
+            If both fault_id and variable are None, clears all custom faults.
+
+    Returns:
+        List of cleared faults and remaining fault count.
+    """
+    env = sessions.get(session_id)
+    stepper = env._stepper
+
+    from indpensim.control.faults import clear_custom_fault as _clear
+    removed = _clear(stepper.custom_faults, fault_id=fault_id, variable=variable)
+
+    # Log event
+    obs = env.get_observation()
+    for f in removed:
+        stepper.event_log.append({
+            "step": stepper.k,
+            "time_hours": obs.time_hours,
+            "event": "fault_cleared",
+            "fault_id": f.fault_id,
+            "variable": f.variable,
+            "description": f.description,
+        })
+
+    return {
+        "cleared": [
+            {"fault_id": f.fault_id, "variable": f.variable,
+             "description": f.description}
+            for f in removed
+        ],
+        "n_cleared": len(removed),
+        "remaining_custom_faults": len(stepper.custom_faults),
+        "message": (
+            f"Cleared {len(removed)} fault(s)."
+            if removed else "No matching faults found."
+        ),
+    }
+
+
+@mcp.tool()
+def get_faults(session_id: str) -> dict:
+    """Get a complete report of all faults active in this batch.
+
+    Shows both MATLAB faults (hardcoded scenarios from start_batch) and
+    custom faults (injected at runtime via inject_fault). For each fault:
+    - What variable it affects
+    - Whether it's currently active at this step
+    - The override value or sensor drift magnitude
+    - When it activates/deactivates (time windows)
+
+    **Stacking order:** MATLAB faults are applied first, then custom faults
+    layer on top. On the same variable, custom overrides MATLAB. On
+    different variables, both apply independently.
+
+    Use this to diagnose why setpoint overrides aren't taking effect.
+    If a fault is active on a variable, your recipe/control overrides are
+    silently replaced by the fault value every step.
+
+    Args:
+        session_id: Session ID from start_batch.
+
+    Returns:
+        Report with matlab_active, custom_faults, affected_variables,
+        and any_fault_active flag.
+    """
+    env = sessions.get(session_id)
+    stepper = env._stepper
+
+    from indpensim.control.faults import get_fault_info as _info
+    return _info(
+        k=stepper.k,
+        matlab_fault_type=stepper.ctrl_flags.Faults,
+        custom_faults=stepper.custom_faults,
+    )
+
+
+# ============================================================
+# Event log tools
+# ============================================================
+
+
+@mcp.tool()
+def get_events(session_id: str) -> dict:
+    """Get the event timeline for a batch.
+
+    Returns a chronological log of all significant events: batch_started,
+    fault_injected, fault_cleared, recipe_override_applied,
+    restored_from_snapshot, and any other state changes. Each event
+    includes step number and time_hours for precise sequencing.
+
+    Useful for auditing exactly what happened to a batch: when faults
+    were injected/cleared, when recipes were changed, and whether any
+    recipe overrides were ineffective due to active faults.
+
+    Args:
+        session_id: Session ID from start_batch.
+
+    Returns:
+        Chronological list of events with timestamps and details.
+    """
+    env = sessions.get(session_id)
+    stepper = env._stepper
+    return {
+        "session_id": session_id,
+        "n_events": len(stepper.event_log),
+        "events": stepper.event_log,
+    }
 
 
 # ============================================================
