@@ -86,7 +86,7 @@ def main():
     print("\n[Agent] Checking production metrics...")
     summary = get_batch_summary(sid)
     print(f"  Penicillin: {summary['penicillin_g_per_L']:.3f} g/L "
-          f"({summary['penicillin_total_kg']:.1f} kg total)")
+          f"({summary['total_yield_kg']:.1f} kg total)")
     print(f"  Biomass: {summary['biomass_g_per_L']:.2f} g/L")
     print(f"  DO2: {summary['dissolved_oxygen_mg_per_L']:.1f} mg/L")
 

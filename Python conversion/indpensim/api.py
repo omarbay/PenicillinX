@@ -45,7 +45,14 @@ from indpensim.disturbances.generator import (
 from indpensim.core.solver import solve_step
 from indpensim.control.pid import pid_controller
 from indpensim.control.sbc import get_sbc_inputs
-from indpensim.control.faults import apply_faults
+from indpensim.control.faults import (
+    apply_faults,
+    apply_custom_faults,
+    CustomFault,
+    inject_custom_fault,
+    clear_custom_fault,
+    get_fault_info,
+)
 from indpensim.constants import (
     ODE_SUBSTEPS,
     PH_DEADBAND,
@@ -527,6 +534,10 @@ class StepperState:
     done: bool = False
     # Persistent recipe overrides (applied every step on top of SBC defaults)
     recipe_overrides: Optional[Dict[str, Any]] = None
+    # Custom faults (runtime-injectable, applied after MATLAB faults)
+    custom_faults: List[CustomFault] = field(default_factory=list)
+    # Event log (timestamped record of actions, faults, overrides)
+    event_log: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def create_stepper(
@@ -802,11 +813,22 @@ def step_simulation(
             Fc = FLOW_MIN
             Fh = FLOW_MIN
 
-        # Faults (replicates _scan_core lines 225-231)
+        # MATLAB faults (replicates _scan_core lines 225-231)
         Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred = apply_faults(
             k, ctrl_flags.Faults, Fg, pressure, Fs, Fb, Fc
         )
-        fault_ref = 1.0 if fault_occurred else 0.0
+
+        # Custom faults (runtime-injected, applied after MATLAB faults)
+        custom_fault_active = False
+        _overridden_vars = {}
+        if stepper.custom_faults:
+            (Fg, pressure, Fs, Fb, Fc, T_error, pH_error,
+             custom_fault_active, _overridden_vars) = apply_custom_faults(
+                k, stepper.custom_faults,
+                Fg, pressure, Fs, Fb, Fc, T_error, pH_error,
+            )
+
+        fault_ref = 1.0 if (fault_occurred or custom_fault_active) else 0.0
 
         final_inputs = ControlInputs(
             Fg=Fg, RPM=100.0, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb,
@@ -815,11 +837,30 @@ def step_simulation(
             Fault_ref=fault_ref,
         )
     else:
-        final_inputs = inputs
-        Fc = float(inputs.Fc)
-        Fh = float(inputs.Fh)
-        Fb = float(inputs.Fb)
-        Fa = float(inputs.Fa)
+        # Direct mode: custom faults still apply (a stuck valve is stuck
+        # regardless of who's controlling it).
+        if stepper.custom_faults:
+            Fg_d, pres_d, Fs_d, Fb_d, Fc_d, T_err_d, pH_err_d, _, _ = (
+                apply_custom_faults(
+                    k, stepper.custom_faults,
+                    float(inputs.Fg), float(inputs.pressure),
+                    float(inputs.Fs), float(inputs.Fb), float(inputs.Fc),
+                    0.0, 0.0,
+                )
+            )
+            final_inputs = ControlInputs(
+                Fg=Fg_d, RPM=inputs.RPM, Fs=Fs_d, Foil=inputs.Foil,
+                Fa=inputs.Fa, Fb=Fb_d, Fc=Fc_d, Fh=inputs.Fh,
+                Fw=inputs.Fw, Fpaa=inputs.Fpaa, pressure=pres_d,
+                viscosity=inputs.viscosity, Fremoved=inputs.Fremoved,
+                NH3_shots=inputs.NH3_shots, Fault_ref=inputs.Fault_ref,
+            )
+        else:
+            final_inputs = inputs
+        Fc = float(final_inputs.Fc)
+        Fh = float(final_inputs.Fh)
+        Fb = float(final_inputs.Fb)
+        Fa = float(final_inputs.Fa)
 
     # mu_X decline protection (replicates _scan_core lines 233-237)
     muX_hist = stepper.muX_hist.copy()
@@ -891,6 +932,8 @@ def step_simulation(
         )],
         done=done,
         recipe_overrides=stepper.recipe_overrides,
+        custom_faults=stepper.custom_faults,
+        event_log=stepper.event_log,
     )
 
     return new_stepper
