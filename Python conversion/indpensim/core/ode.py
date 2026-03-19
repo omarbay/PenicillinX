@@ -202,7 +202,7 @@ def compute_derivatives(
     
     # Extract control inputs
     Fs = inputs.Fs
-    Fg = inputs.Fg / 60.0  # Convert m³/min to m³/s
+    Fg = inputs.Fg / 60.0  # Convert m³/min to m³/s (MATLAB indpensim_ode.m line 178)
     RPM = inputs.RPM
     Fc = inputs.Fc
     Fh = inputs.Fh
@@ -302,7 +302,7 @@ def compute_derivatives(
         # NH3 inhibition
         NH3_inhib = 0.5 * (1.0 - jnp.tanh(A_inhib * (X_crit_N - NH3)))
         
-        # Temperature inhibition
+        # Temperature inhibition (MATLAB line ~280: no clamp, can go negative at extreme T)
         T_inhib = k_g * jnp.exp(-Eg / (R * T)) - k_d * jnp.exp(-Ed / (R * T))
         
         # CO2 inhibition
@@ -352,10 +352,10 @@ def compute_derivatives(
     r_m0 = m_s * a0 / (K_diff_adj + s)
     
     # Vacuole volume calculation
-    # MATLAB: k=2:10, uses y(17:25) which are n[0]:n[8]
-    # phi[0] = phi0; phi[k] = (4π r_mean_k³/3) * n[k-1] * delta_r for k=1..9
+    # MATLAB lines 332-338: k=2:10, n counter starts at 17 → uses y(17:25) = n1..n9
+    # phi[0] = phi0; phi[k] = (4π r_mean_k³/3) * n[k] * delta_r for k=1..9
     r_means = 1.5e-4 + jnp.arange(9) * delta_r
-    phi_new = (4.0 * jnp.pi * r_means**3 / 3.0) * n[:9] * delta_r
+    phi_new = (4.0 * jnp.pi * r_means**3 / 3.0) * n[1:] * delta_r
     phi = jnp.concatenate([phi0[None], phi_new])
     v_2 = jnp.sum(phi)
     
@@ -381,25 +381,30 @@ def compute_derivatives(
     dn0_dt = (mu_v * v_a1 / (K_v + s)) * (6.0 / jnp.pi) * (r_0 + delta_0)**(-3) - k_v * n[0]
     
     # n derivatives (finite difference, vectorized)
-    # Central differences for interior; n[9] boundary handled separately below
-    n_fwd = jnp.concatenate([n[1:], n[-1:]])   # n[j+1]; last element repeated at boundary
+    # Central differences for n[1..8]; n[9] uses nm as upper boundary (MATLAB line 377)
+    n_fwd = jnp.concatenate([n[1:], n[-1:]])   # n[j+1]; placeholder at [9] overridden below
     n_bwd = jnp.concatenate([n[:1], n[:-1]])   # n[j-1]; first element repeated
     dn_central = (
         -k_v * (n_fwd - n_bwd) / (2.0 * delta_r)
         + D * (n_fwd - 2.0 * n + n_bwd) / delta_r**2
     )
     dn_dt = dn_central.at[0].set(dn0_dt)
-    # n[9] boundary condition handled separately below
-    dn_dt = dn_dt.at[9].set(
-        -k_v * (n[9] - n[8]) / (2.0 * delta_r) +
-        D * (n[9] - 2.0 * n[8] + n[7]) / delta_r**2
-    )
-    
-    # nm derivative
-    n_k = n[9]
+
+    # n[9] boundary: MATLAB y(n+1)=y(26)=nm is the upper neighbour (line 377)
     r_k = r_0 + 8 * delta_r
     r_m = r_0 + 10 * delta_r
-    dnm_dt = k_v * n_k / (r_m - r_k + 1e-10) - mu_a * nm
+    dn9_val = (
+        -k_v * (nm - n[8]) / (2.0 * delta_r) +
+        D * (nm - 2.0 * n[9] + n[8]) / delta_r**2
+    )
+    dn_dt = dn_dt.at[9].set(dn9_val)
+
+    # nm derivative: MATLAB line 378 sets n_k = dn9_dt (derivative, not state)
+    # then line 386 uses it; state value n[9] is restored on line 387 for biomass eqs
+    dnm_dt = k_v * dn9_val / (r_m - r_k) - mu_a * nm
+
+    # n_k state value for biomass equations (MATLAB line 387: n_k = y(25))
+    n_k = n[9]
     
     # phi0 derivative
     dphi0_dt = (mu_v * v_a1 / (K_v + s)) - k_v * n[0] * jnp.pi * (r_0 + delta_0)**3 / 6.0
@@ -496,20 +501,21 @@ def compute_derivatives(
     kla = alpha_kla * (
         V_s**a * (P_t1 / V_m)**b * vis_scaled**c
     ) * (1.0 - oil_f**d)
+
     
-    # Oxygen dynamics
-    OUR = -X_1 * Y_O2_X - m_O2_X * X_t - dP_dt * Y_O2_P
+    # Oxygen dynamics (MATLAB lines 461-463)
+    OUR = (-X_1) * Y_O2_X - m_O2_X * X_t - dP_dt * Y_O2_P
     OTR = kla * (DOstar_tp - DO2)
-    
     dDO2_dt = OUR + OTR - DO2 * dilution / V
-    
     # =========================================================================
     # O2 off-gas (lines 465-469)
     # =========================================================================
     
     Vg = epsilon * V_m
     Qfg_in = 60.0 * Fg * 1000.0 * 32.0 / 22.4
-    Qfg_out = 60.0 * Fg * (N2_in / (1.0 - O2 - CO2outgas / 100.0 + 1e-10)) * 1000.0 * 32.0 / 22.4
+    # Clamp denominator: N2 fraction can't realistically drop below ~1% (guards NaN)
+    offgas_denom = jnp.maximum(1.0 - O2 - CO2outgas / 100.0, 0.01)
+    Qfg_out = 60.0 * Fg * (N2_in / offgas_denom) * 1000.0 * 32.0 / 22.4
     
     dO2_dt = (Qfg_in * O_2_in - Qfg_out * O2 - 0.001 * OTR * V_m * 60.0) / (Vg * 28.97 * 1000.0 / 22.4)
     
@@ -519,19 +525,26 @@ def compute_derivatives(
     
     pH_dis = Fs + Foil + Fb + Fa + F_discharge + Fw
     pH_val = -jnp.log10(jnp.maximum(pH_H, 1e-14))
-    
+
     # Determine if acidic or basic
     is_acidic = pH_val < 7.0
-    
+
     # Acid/base flow effects
     cb = jnp.where(is_acidic, -abc, abc)
     ca = jnp.where(is_acidic, abc, -abc)
-    
-    # H+ balance
-    B = (pH_H * V + ca * Fa * h_ode + cb * Fb * h_ode) / (V + Fb * h_ode + Fa * h_ode)
+
+    # MATLAB line 490: when basic, transform y(7) to [OH-]-[H+] before B calc
+    # y(7) = (1e-14/y(7) - y(7))
+    pH_H_basic = 1e-14 / jnp.maximum(pH_H, 1e-30) - pH_H
+    pH_H_used = jnp.where(is_acidic, pH_H, pH_H_basic)
+
+    # H+ balance (MATLAB line 494: uses transformed y(7) in basic case)
+    B = (pH_H_used * V + ca * Fa * h_ode + cb * Fb * h_ode) / (V + Fb * h_ode + Fa * h_ode)
     B = -B
-    
+
     # pH derivative
+    # Acidic (MATLAB line 502): uses pH_H for equilibrium relaxation
+    # Basic  (MATLAB line 498): uses transformed pH_H_basic for equilibrium relaxation
     dpH_H_dt = jnp.where(
         is_acidic,
         gamma1 * (r_b0 + r_e1 + r_d4 + r_d1 + m_ph * X_t) +
@@ -539,7 +552,7 @@ def compute_derivatives(
         ((-B + jnp.sqrt(B**2 + 4e-14)) / 2.0 - pH_H),
         -gamma1 * (r_b0 + r_e1 + r_d4 + r_d1 + m_ph * X_t) -
         gamma1 * r_p - gamma2 * pH_dis +
-        ((-B - jnp.sqrt(B**2 + 4e-14)) / 2.0 - pH_H)
+        ((-B - jnp.sqrt(B**2 + 4e-14)) / 2.0 - pH_H_basic)
     )
     
     # =========================================================================
@@ -568,10 +581,11 @@ def compute_derivatives(
     # Viscosity (line 521)
     # =========================================================================
     
-    dvisc_dt = 3.0 * a0**(1.0/3.0) * (
-        1.0 / (1.0 + jnp.exp(-k1 * (t - t1))) *
-        1.0 / (1.0 + jnp.exp(-k2 * (t - t2))) -
-        k_3 * Fw
+    dvisc_dt = (
+        3.0 * jnp.maximum(a0, 1e-10)**(1.0/3.0) *
+        (1.0 / (1.0 + jnp.exp(-k1 * (t - t1)))) *
+        (1.0 / (1.0 + jnp.exp(-k2 * (t - t2))))
+        - k_3 * Fw
     )
     
     # =========================================================================
@@ -594,7 +608,7 @@ def compute_derivatives(
     ) / (Vg * 28.97 * 1000.0 / 22.4)
     
     # Dissolved CO2
-    Henrys_c_co2 = jnp.exp(11.25 - 395.9 / (T - 175.9)) / (44.0 * 100.0)
+    Henrys_c_co2 = jnp.exp(11.25 - 395.9 / jnp.maximum(T - 175.9, 1.0)) / (44.0 * 100.0)
     C_star_CO2 = total_pressure * CO2outgas / Henrys_c_co2
     dCO2_d_dt = kla * delta_c_0 * (C_star_CO2 - CO2_d) - CO2_d * dilution / V
     

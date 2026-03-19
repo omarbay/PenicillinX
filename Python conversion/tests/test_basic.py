@@ -567,6 +567,50 @@ class TestMultipleBatches:
         for i, r in enumerate(results):
             assert r.config.batch_number == i + 1
 
+    def test_vmap_matches_sequential(self):
+        """Verify vmapped multi-batch matches individual single-batch runs."""
+        from indpensim.api import simulate_multiple_batches
+        from indpensim.simulation import indpensim
+        from indpensim.core.types import ControlFlags
+        from indpensim.core.parameters import (
+            create_randomized_initial_conditions,
+            create_parameters_with_variation,
+        )
+        from indpensim.disturbances.generator import generate_disturbances_simple
+        import jax.random as jr
+
+        B = 3
+        base_seed = 99
+        bl = 5.0  # short batch for speed
+        h = 0.2
+
+        # vmap path (uses dopri5 by default)
+        vmap_results = simulate_multiple_batches(B, base_seed=base_seed, batch_length=bl)
+
+        # sequential single-batch runs with identical seed sequence and solver
+        ctrl_flags = ControlFlags()
+        for i in range(B):
+            key = jr.PRNGKey(base_seed + i)
+            key, subkey = jr.split(key)
+            x0 = create_randomized_initial_conditions(subkey)
+            key, subkey = jr.split(key)
+            params, _, _, _ = create_parameters_with_variation(subkey, x0.mux, x0.mup)
+            key, subkey = jr.split(key)
+            dist = generate_disturbances_simple(subkey, bl, h)
+
+            seq_data = indpensim(x0=x0, h=h, T=bl, params=params,
+                                 ctrl_flags=ctrl_flags, disturbances=dist,
+                                 solver="dopri5")
+
+            assert jnp.allclose(vmap_results[i].data.S.y, seq_data.S.y, atol=1e-5), \
+                f"Batch {i}: S mismatch"
+            assert jnp.allclose(vmap_results[i].data.P.y, seq_data.P.y, atol=1e-5), \
+                f"Batch {i}: P mismatch"
+            assert jnp.allclose(vmap_results[i].data.T.y, seq_data.T.y, atol=1e-5), \
+                f"Batch {i}: T mismatch"
+            assert jnp.allclose(vmap_results[i].data.X.y, seq_data.X.y, atol=1e-5), \
+                f"Batch {i}: X mismatch"
+
 
 class TestOfflineMeasurements:
     """Tests for offline measurement channels (Issue 2)."""

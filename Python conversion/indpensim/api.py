@@ -2,16 +2,23 @@
 
 Provides a high-level interface for running batch simulations.
 This is the main entry point for external users.
+
+Includes:
+- simulate_batch() / simulate_multiple_batches() — full-batch execution
+- StepperState / create_stepper() / step_simulation() — step-by-step control
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import secrets
-from dataclasses import dataclass
-from typing import Literal, Optional, Dict, Any
+from dataclasses import dataclass, field
+from typing import Literal, Optional, Dict, Any, List
+import jax
 import jax.numpy as jnp
 import jax.random as jr
+import equinox as eqx
 import pandas as pd
 
 logger = logging.getLogger(__name__)
@@ -19,6 +26,8 @@ logger = logging.getLogger(__name__)
 from indpensim.core.types import (
     InitialConditions,
     ControlFlags,
+    SimulationState,
+    ControlInputs,
     BatchData,
     BatchStatistics,
 )
@@ -29,10 +38,40 @@ from indpensim.core.parameters import (
     create_parameters_with_variation,
 )
 from indpensim.disturbances.generator import (
+    DisturbanceArrays,
     generate_disturbances_simple,
     create_zero_disturbances,
 )
-from indpensim.simulation import indpensim, compute_batch_statistics
+from indpensim.core.solver import solve_step
+from indpensim.control.pid import pid_controller
+from indpensim.control.sbc import get_sbc_inputs
+from indpensim.control.faults import (
+    apply_faults,
+    apply_custom_faults,
+    CustomFault,
+    inject_custom_fault,
+    clear_custom_fault,
+    get_fault_info,
+)
+from indpensim.constants import (
+    ODE_SUBSTEPS,
+    PH_DEADBAND,
+    PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD,
+    PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD,
+    TEMP_DEADBAND, TEMP_U_MAX,
+    TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD,
+    TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD,
+    FLOW_MIN, O2_INLET_FRACTION,
+)
+import numpy as np
+from indpensim.simulation import (
+    indpensim,
+    compute_batch_statistics,
+    _prepare_scan_inputs,
+    _run_scan,
+    _run_scan_batched,
+    _assemble_batch_data,
+)
 
 
 @dataclass
@@ -260,9 +299,9 @@ def simulate_batch(
         params=params,
         ctrl_flags=ctrl_flags,
         disturbances=disturbances,
-        solver="rk4",
+        solver="dopri5",
     )
-    
+
     # Compute statistics
     stats = compute_batch_statistics(batch_data, sampling_time)
     
@@ -283,19 +322,161 @@ def simulate_batch(
 def simulate_multiple_batches(
     n_batches: int,
     base_seed: int = 42,
+    batch_length: float = 230.0,
+    sampling_time: float = 0.2,
+    control_strategy: str = "recipe",
+    faults: int = 0,
+    disturbances_enabled: bool = True,
+    T_setpoint: float = 298.0,
+    pH_setpoint: float = 6.5,
+    inhib_mode: int = 2,
+    solver: str = "dopri5",
+) -> list[BatchResult]:
+    """Run multiple batch simulations in parallel using jax.vmap.
+
+    All batches share the same configuration (batch_length, faults, etc.)
+    but get unique seeds, initial conditions, parameters, and disturbances.
+
+    Args:
+        n_batches: Number of batches to simulate.
+        base_seed: Starting seed (default: 42). Batch i gets seed base_seed + i.
+        batch_length: Total simulation time in hours (default: 230).
+        sampling_time: Sample interval in hours (default: 0.2).
+        control_strategy: "recipe" for SBC or "operator" (default: "recipe").
+        faults: Fault type 0-8 (default: 0).
+        disturbances_enabled: Include process disturbances (default: True).
+        T_setpoint: Temperature setpoint [K] (default: 298).
+        pH_setpoint: pH setpoint (default: 6.5).
+        inhib_mode: Inhibition mode 0-2 (default: 2).
+        solver: ODE solver type (default: "dopri5").
+
+    Returns:
+        List of BatchResult objects (one per batch).
+    """
+    import time
+
+    # Shared control flags (same for all batches)
+    ctrl_flags = ControlFlags(
+        SBC=0 if control_strategy == "recipe" else 1,
+        PRBS=1 if control_strategy == "operator" else 0,
+        Fixed_Batch_length=0,
+        IC=0,
+        Inhib=inhib_mode,
+        Dis=1 if disturbances_enabled else 0,
+        Faults=faults,
+        Vis=0,
+        Raman_spec=0,
+        T_sp=T_setpoint,
+        pH_sp=pH_setpoint,
+        Off_line_m=12,
+        Off_line_delay=4,
+        Batch_Num=1,  # placeholder, overridden per result
+    )
+
+    # ---- Pre-generate per-batch inputs ----
+    carries = []
+    xs_list = []
+    params_list = []
+    x0_list = []
+    configs = []
+
+    N = int(batch_length / sampling_time)
+
+    for i in range(n_batches):
+        seed = base_seed + i
+        key = jr.PRNGKey(seed)
+
+        key, subkey = jr.split(key)
+        x0 = create_randomized_initial_conditions(subkey)
+
+        key, subkey = jr.split(key)
+        params, _, _, _ = create_parameters_with_variation(subkey, x0.mux, x0.mup)
+
+        if disturbances_enabled:
+            key, subkey = jr.split(key)
+            dist = generate_disturbances_simple(subkey, batch_length, sampling_time)
+        else:
+            dist = create_zero_disturbances(batch_length, sampling_time)
+
+        carry, xs, t_ends, _, h_ode = _prepare_scan_inputs(
+            x0, sampling_time, batch_length, params, ctrl_flags, dist,
+        )
+
+        carries.append(carry)
+        xs_list.append(xs)
+        params_list.append(params)
+        x0_list.append(x0)
+        configs.append(SimulationConfig(
+            batch_number=i + 1,
+            batch_length=batch_length,
+            sampling_time=sampling_time,
+            seed=seed,
+            control_strategy=control_strategy,
+            faults=faults,
+            disturbances_enabled=disturbances_enabled,
+            T_setpoint=T_setpoint,
+            pH_setpoint=pH_setpoint,
+            inhib_mode=inhib_mode,
+        ))
+
+    # ---- Stack along batch dimension (axis 0) ----
+    # carry is a tuple of arrays — stack each element
+    carry_batched = tuple(
+        jnp.stack([c[j] for c in carries]) for j in range(len(carries[0]))
+    )
+
+    # xs is a dict of arrays — stack each key
+    xs_batched = {
+        k: jnp.stack([xs_list[i][k] for i in range(n_batches)])
+        for k in xs_list[0].keys()
+    }
+
+    # params is an equinox module — use jax.tree.map to stack
+    params_batched = jax.tree.map(
+        lambda *vals: jnp.stack(vals), *params_list
+    )
+
+    # ---- Run vmapped scan ----
+    logger.info("Running %d batches with vmap...", n_batches)
+    t0 = time.perf_counter()
+    _, outputs_batched = _run_scan_batched(
+        carry_batched, xs_batched, params_batched,
+        jnp.array(sampling_time), jnp.array(h_ode),
+        jnp.array(pH_setpoint), jnp.array(T_setpoint),
+        inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
+        vis_flag=ctrl_flags.Vis, solver_type=solver,
+    )
+    # Block until computation finishes (JAX is async)
+    outputs_batched.block_until_ready()
+    elapsed = time.perf_counter() - t0
+    logger.info("vmap done in %.1fs (%.2fs/batch)", elapsed, elapsed / n_batches)
+
+    # ---- Slice outputs and assemble per-batch results ----
+    results = []
+    for i in range(n_batches):
+        batch_data = _assemble_batch_data(
+            outputs_batched[i], t_ends, N, sampling_time, ctrl_flags,
+        )
+        stats = compute_batch_statistics(batch_data, sampling_time)
+        results.append(BatchResult(
+            data=batch_data,
+            stats=stats,
+            config=configs[i],
+            initial_conditions=x0_list[i],
+            parameters=params_list[i],
+        ))
+
+    return results
+
+
+def simulate_multiple_batches_sequential(
+    n_batches: int,
+    base_seed: int = 42,
     **kwargs,
 ) -> list[BatchResult]:
-    """Run multiple batch simulations.
-    
-    Each batch gets a unique seed based on base_seed + batch_number.
-    
-    Args:
-        n_batches: Number of batches to simulate
-        base_seed: Starting seed (default: 42)
-        **kwargs: Additional arguments passed to simulate_batch
-        
-    Returns:
-        List of BatchResult objects.
+    """Run multiple batches sequentially (legacy, no vmap).
+
+    Useful for debugging or when batches need different configurations.
     """
     results = []
     for i in range(n_batches):
@@ -305,5 +486,681 @@ def simulate_multiple_batches(
             **kwargs,
         )
         results.append(result)
-    
     return results
+
+
+# ============================================================
+# Step-by-step simulation API
+# ============================================================
+
+# JIT-compiled step function (cached at module level)
+_solve_step_jitted = jax.jit(
+    solve_step,
+    static_argnames=["inhib_flag", "dist_flag", "viscosity_flag", "solver_type"],
+)
+
+
+@dataclass
+class StepperState:
+    """State for step-by-step simulation.
+
+    Created by create_stepper(). Advanced by step_simulation().
+    Treat as opaque — use get_observation_from_stepper() to read state.
+    """
+
+    config: SimulationConfig
+    state: SimulationState
+    params: ModelParameters
+    x0: InitialConditions
+    ctrl_flags: ControlFlags
+    disturbances: Optional[DisturbanceArrays]
+    k: int  # current step (1-indexed, 1 = initial)
+    N: int  # total steps
+    h: float  # sampling time [h]
+    h_ode: float  # ODE sub-step size [h]
+    t: Any  # time grid array, shape (N+1,)
+    # PID state (mirrors scan carry)
+    pH_H_hist: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    T_hist: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    Fc_prev: float = 1e-4
+    Fh_prev: float = 1e-4
+    Fb_prev: float = 0.0
+    Fa_prev: float = 0.0
+    muX_hist: Any = None  # np.array of shape (66,)
+    # Last applied control inputs (for observation)
+    last_inputs: Optional[ControlInputs] = None
+    # History for trajectory export
+    history: List[Dict[str, float]] = field(default_factory=list)
+    done: bool = False
+    # Persistent recipe overrides (applied every step on top of SBC defaults)
+    recipe_overrides: Optional[Dict[str, Any]] = None
+    # Custom faults (runtime-injectable, applied after MATLAB faults)
+    custom_faults: List[CustomFault] = field(default_factory=list)
+    # Event log (timestamped record of actions, faults, overrides)
+    event_log: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def create_stepper(
+    config: Optional[SimulationConfig] = None,
+    seed: Optional[int] = None,
+    **overrides,
+) -> StepperState:
+    """Initialize a step-by-step simulation.
+
+    Uses the same setup sequence as simulate_batch(): seed → ICs → params →
+    ControlFlags → disturbances.
+
+    Args:
+        config: Simulation configuration. Defaults to SimulationConfig().
+        seed: Override seed (takes precedence over config.seed).
+        **overrides: Override any SimulationConfig field, e.g. faults=3.
+
+    Returns:
+        StepperState ready for step_simulation() calls.
+    """
+    if config is None:
+        config = SimulationConfig(**overrides)
+    elif overrides:
+        # Apply overrides to a copy
+        cfg_dict = {f: getattr(config, f) for f in config.__dataclass_fields__}
+        cfg_dict.update(overrides)
+        config = SimulationConfig(**cfg_dict)
+
+    # Seed
+    actual_seed = seed if seed is not None else config.seed
+    if actual_seed is None:
+        actual_seed = secrets.randbelow(1_000_000)
+    key = jr.PRNGKey(actual_seed)
+
+    # Update config with resolved seed
+    config = SimulationConfig(
+        batch_number=config.batch_number,
+        batch_length=config.batch_length,
+        sampling_time=config.sampling_time,
+        seed=int(actual_seed),
+        control_strategy=config.control_strategy,
+        faults=config.faults,
+        disturbances_enabled=config.disturbances_enabled,
+        raman_enabled=config.raman_enabled,
+        inhib_mode=config.inhib_mode,
+        T_setpoint=config.T_setpoint,
+        pH_setpoint=config.pH_setpoint,
+    )
+
+    # Initial conditions (same as simulate_batch lines 221-226)
+    key, subkey = jr.split(key)
+    x0 = create_randomized_initial_conditions(subkey)
+
+    # Parameters (same as simulate_batch lines 228-235)
+    key, subkey = jr.split(key)
+    params, _, _, _ = create_parameters_with_variation(subkey, x0.mux, x0.mup)
+
+    # Control flags (same as simulate_batch lines 238-253)
+    ctrl_flags = ControlFlags(
+        SBC=0 if config.control_strategy == "recipe" else 1,
+        PRBS=1 if config.control_strategy == "operator" else 0,
+        Fixed_Batch_length=0,
+        IC=0,
+        Inhib=config.inhib_mode,
+        Dis=1 if config.disturbances_enabled else 0,
+        Faults=config.faults,
+        Vis=0,
+        Raman_spec=1 if config.raman_enabled else 0,
+        T_sp=config.T_setpoint,
+        pH_sp=config.pH_setpoint,
+        Off_line_m=12,
+        Off_line_delay=4,
+        Batch_Num=config.batch_number,
+    )
+
+    # Disturbances (same as simulate_batch lines 256-260)
+    if config.disturbances_enabled:
+        key, subkey = jr.split(key)
+        disturbances = generate_disturbances_simple(
+            subkey, config.batch_length, config.sampling_time
+        )
+    else:
+        disturbances = create_zero_disturbances(
+            config.batch_length, config.sampling_time
+        )
+
+    # Derived quantities
+    h = config.sampling_time
+    N = int(config.batch_length / h)
+    h_ode = h / ODE_SUBSTEPS
+    t = jnp.arange(0, config.batch_length + h, h)
+
+    # Initial state
+    sim_state = SimulationState.from_initial_conditions(x0)
+    pH_H_init = float(sim_state.pH_H)
+    T_init = float(sim_state.T)
+
+    stepper = StepperState(
+        config=config,
+        state=sim_state,
+        params=params,
+        x0=x0,
+        ctrl_flags=ctrl_flags,
+        disturbances=disturbances,
+        k=1,
+        N=N,
+        h=h,
+        h_ode=h_ode,
+        t=t,
+        pH_H_hist=[pH_H_init, pH_H_init, pH_H_init],
+        T_hist=[T_init, T_init, T_init],
+        Fc_prev=1e-4,
+        Fh_prev=1e-4,
+        Fb_prev=0.0,
+        Fa_prev=0.0,
+        muX_hist=np.zeros(66),
+        last_inputs=None,
+        history=[],
+        done=False,
+    )
+
+    # Record initial observation
+    stepper.history.append(_stepper_obs_dict(stepper))
+
+    return stepper
+
+
+def step_simulation(
+    stepper: StepperState,
+    inputs: Optional[ControlInputs] = None,
+    use_pid: bool = True,
+    T_setpoint: Optional[float] = None,
+    pH_setpoint: Optional[float] = None,
+    feed_overrides: Optional[Dict[str, float]] = None,
+) -> StepperState:
+    """Advance simulation by one timestep.
+
+    If inputs is None, uses default SBC recipe + PID control (matching the
+    scan-based simulation exactly). If inputs is provided and use_pid is False,
+    uses them directly. If inputs is provided and use_pid is True, uses the
+    provided feed rates but applies PID for pH and temperature.
+
+    Args:
+        stepper: Current stepper state.
+        inputs: Optional ControlInputs override. None = use recipe + PID.
+        use_pid: Whether to run PID controllers for pH/T. Default True.
+        T_setpoint: Override temperature setpoint for this step.
+        pH_setpoint: Override pH setpoint for this step.
+        feed_overrides: Optional dict of feed rate overrides (e.g.
+            {"Fs": 50.0, "Fg": 30.0}). Applied on top of SBC recipe
+            when inputs is None. Valid keys: Fs, Fg, Foil, pressure,
+            F_discharge, Fw, Fpaa.
+
+    Returns:
+        Updated StepperState (new object, old is not mutated).
+    """
+    if stepper.done:
+        return stepper
+
+    k = stepper.k
+    h = stepper.h
+    state = stepper.state
+    params = stepper.params
+    ctrl_flags = stepper.ctrl_flags
+    dist = stepper.disturbances
+
+    # Time boundaries
+    t_start = float(stepper.t[k - 1])
+    t_end = float(stepper.t[k])
+
+    # Disturbances for this step
+    if dist is not None:
+        dist_tuple = tuple(
+            float(getattr(dist, name)[k])
+            for name in [
+                "distMuP", "distMuX", "distcs", "distcoil",
+                "distabc", "distPAA", "distTcin", "distO_2in",
+            ]
+        )
+    else:
+        dist_tuple = (0.0,) * 8
+
+    if inputs is None:
+        # ---- Default SBC recipe + PID (replicates _scan_core lines 164-252) ----
+        sbc = get_sbc_inputs(k)
+        if stepper.recipe_overrides:
+            sbc.update(stepper.recipe_overrides)
+        if feed_overrides:
+            sbc.update(feed_overrides)
+        Fs = sbc["Fs"]
+        Fg = sbc["Fg"]
+        Foil = sbc["Foil"]
+        pressure = sbc["pressure"]
+        F_discharge = sbc["F_discharge"]
+        Fw = sbc["Fw"]
+        Fpaa = sbc["Fpaa"]
+
+        if use_pid:
+            # pH PID (replicates _scan_core lines 173-199)
+            # Priority: explicit param > recipe_overrides > config default
+            pH_sp = pH_setpoint if pH_setpoint is not None else (
+                stepper.recipe_overrides.get("pH_setpoint", ctrl_flags.pH_sp)
+                if stepper.recipe_overrides else ctrl_flags.pH_sp
+            )
+            T_sp = T_setpoint if T_setpoint is not None else (
+                stepper.recipe_overrides.get("T_setpoint", ctrl_flags.T_sp)
+                if stepper.recipe_overrides else ctrl_flags.T_sp
+            )
+
+            ph_0 = -math.log10(max(stepper.pH_H_hist[0], 1e-14))
+            ph_1 = -math.log10(max(stepper.pH_H_hist[1], 1e-14))
+            ph_2 = -math.log10(max(stepper.pH_H_hist[2], 1e-14))
+
+            ph = ph_0
+            ph1 = ph_0 if k <= 2 else ph_1
+            ph2 = ph_0 if k <= 2 else (ph_1 if k <= 3 else ph_2)
+            ph_err = pH_sp - ph
+            ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
+
+            Fb_base = float(pid_controller(
+                jnp.array(stepper.Fb_prev), jnp.array(ph_err), jnp.array(ph_err1),
+                jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
+                0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h,
+            ))
+            Fa_acid = float(pid_controller(
+                jnp.array(stepper.Fa_prev), jnp.array(ph_err), jnp.array(ph_err1),
+                jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
+                0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h,
+            ))
+
+            need_base = ph_err >= -PH_DEADBAND
+            need_acid = ph_err <= -PH_DEADBAND
+
+            if need_base:
+                Fb = Fb_base
+                Fa = 0.0
+            elif need_acid:
+                Fb = stepper.Fb_prev * 0.5
+                Fa = Fa_acid
+            else:
+                Fb = 0.0
+                Fa = 0.0
+
+            # Temperature PID (replicates _scan_core lines 201-223)
+            temp = stepper.T_hist[0]
+            temp1 = stepper.T_hist[0] if k <= 2 else stepper.T_hist[1]
+            temp2 = stepper.T_hist[0] if k <= 2 else (
+                stepper.T_hist[1] if k <= 3 else stepper.T_hist[2]
+            )
+            temp_err = T_sp - temp
+            temp_err1 = temp_err if k <= 2 else (T_sp - temp1)
+
+            Fc_cool = float(pid_controller(
+                jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
+                jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
+                0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h,
+            ))
+            # MATLAB bug: heating PID uses Fc_prev, not Fh_prev
+            Fh_heat = float(pid_controller(
+                jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
+                jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
+                0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h,
+            ))
+
+            need_cool = temp_err <= TEMP_DEADBAND
+            Fc = Fc_cool if need_cool else stepper.Fc_prev * 0.3
+            Fh = stepper.Fh_prev * 0.1 if need_cool else Fh_heat
+            Fc = max(Fc, FLOW_MIN)
+            Fh = max(Fh, FLOW_MIN)
+        else:
+            Fb = 0.0
+            Fa = 0.0
+            Fc = FLOW_MIN
+            Fh = FLOW_MIN
+
+        # MATLAB faults (replicates _scan_core lines 225-231)
+        Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred = apply_faults(
+            k, ctrl_flags.Faults, Fg, pressure, Fs, Fb, Fc
+        )
+
+        # Custom faults (runtime-injected, applied after MATLAB faults)
+        custom_fault_active = False
+        _overridden_vars = {}
+        if stepper.custom_faults:
+            (Fg, pressure, Fs, Fb, Fc, T_error, pH_error,
+             custom_fault_active, _overridden_vars) = apply_custom_faults(
+                k, stepper.custom_faults,
+                Fg, pressure, Fs, Fb, Fc, T_error, pH_error,
+            )
+
+        fault_ref = 1.0 if (fault_occurred or custom_fault_active) else 0.0
+
+        final_inputs = ControlInputs(
+            Fg=Fg, RPM=100.0, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb,
+            Fc=Fc, Fh=Fh, Fw=Fw, Fpaa=Fpaa, pressure=pressure,
+            viscosity=4.0, Fremoved=F_discharge, NH3_shots=0.0,
+            Fault_ref=fault_ref,
+        )
+    else:
+        # Direct mode: custom faults still apply (a stuck valve is stuck
+        # regardless of who's controlling it).
+        if stepper.custom_faults:
+            Fg_d, pres_d, Fs_d, Fb_d, Fc_d, T_err_d, pH_err_d, _, _ = (
+                apply_custom_faults(
+                    k, stepper.custom_faults,
+                    float(inputs.Fg), float(inputs.pressure),
+                    float(inputs.Fs), float(inputs.Fb), float(inputs.Fc),
+                    0.0, 0.0,
+                )
+            )
+            final_inputs = ControlInputs(
+                Fg=Fg_d, RPM=inputs.RPM, Fs=Fs_d, Foil=inputs.Foil,
+                Fa=inputs.Fa, Fb=Fb_d, Fc=Fc_d, Fh=inputs.Fh,
+                Fw=inputs.Fw, Fpaa=inputs.Fpaa, pressure=pres_d,
+                viscosity=inputs.viscosity, Fremoved=inputs.Fremoved,
+                NH3_shots=inputs.NH3_shots, Fault_ref=inputs.Fault_ref,
+            )
+        else:
+            final_inputs = inputs
+        Fc = float(final_inputs.Fc)
+        Fh = float(final_inputs.Fh)
+        Fb = float(final_inputs.Fb)
+        Fa = float(final_inputs.Fa)
+
+    # mu_X decline protection (replicates _scan_core lines 233-237)
+    muX_hist = stepper.muX_hist.copy()
+    mux_max = float(params.mux_max)
+    if k > 65:
+        diffs = np.diff(muX_hist)
+        n_declining = int(np.sum(diffs < 0))
+        if n_declining >= 63:
+            mux_max = float(muX_hist[-2]) * 5.0
+
+    # Reset mu_P_calc / mu_X_calc to 0 (replicates _scan_core lines 239-241)
+    state = eqx.tree_at(lambda s: s.mu_P_calc, state, jnp.array(0.0))
+    state = eqx.tree_at(lambda s: s.mu_X_calc, state, jnp.array(0.0))
+
+    # Override mux_max in params
+    params_step = eqx.tree_at(lambda p: p.mux_max, params, mux_max)
+
+    # ODE step (JIT-compiled)
+    new_state = _solve_step_jitted(
+        state=state,
+        params=params_step,
+        inputs=final_inputs,
+        t_start=t_start,
+        t_end=t_end,
+        h_ode=stepper.h_ode,
+        inhib_flag=ctrl_flags.Inhib,
+        dist_flag=ctrl_flags.Dis,
+        viscosity_flag=ctrl_flags.Vis,
+        disturbances=dist_tuple,
+        solver_type="dopri5",
+    )
+
+    # Update PID history
+    new_pH_H = float(new_state.pH_H)
+    new_T = float(new_state.T)
+    new_muX = float(new_state.mu_X_calc)
+
+    new_pH_H_hist = [new_pH_H, stepper.pH_H_hist[0], stepper.pH_H_hist[1]]
+    new_T_hist = [new_T, stepper.T_hist[0], stepper.T_hist[1]]
+    new_muX_hist = np.roll(muX_hist, -1)
+    new_muX_hist[-1] = new_muX
+
+    new_k = k + 1
+    done = new_k > stepper.N
+
+    # Build updated stepper
+    new_stepper = StepperState(
+        config=stepper.config,
+        state=new_state,
+        params=eqx.tree_at(lambda p: p.mux_max, stepper.params, mux_max),
+        x0=stepper.x0,
+        ctrl_flags=stepper.ctrl_flags,
+        disturbances=stepper.disturbances,
+        k=new_k,
+        N=stepper.N,
+        h=stepper.h,
+        h_ode=stepper.h_ode,
+        t=stepper.t,
+        pH_H_hist=new_pH_H_hist,
+        T_hist=new_T_hist,
+        Fc_prev=Fc,
+        Fh_prev=Fh,
+        Fb_prev=Fb,
+        Fa_prev=Fa,
+        muX_hist=new_muX_hist,
+        last_inputs=final_inputs,
+        history=stepper.history + [_stepper_obs_dict_with_inputs(
+            new_state, final_inputs, t_end, new_k, done,
+        )],
+        done=done,
+        recipe_overrides=stepper.recipe_overrides,
+        custom_faults=stepper.custom_faults,
+        event_log=stepper.event_log,
+    )
+
+    return new_stepper
+
+
+def get_observation_from_stepper(stepper: StepperState) -> Dict[str, Any]:
+    """Extract current observable variables from stepper state.
+
+    Returns a flat dict suitable for JSON serialization.
+    """
+    return _stepper_obs_dict(stepper)
+
+
+def get_recipe_defaults(stepper: StepperState) -> Dict[str, float]:
+    """Get effective recipe setpoints for the current step.
+
+    Includes any persistent recipe_overrides applied via set_recipe_overrides.
+
+    Returns dict with keys: Fs, Fg, Foil, pressure, F_discharge, Fw, Fpaa.
+    """
+    sbc = get_sbc_inputs(stepper.k)
+    if stepper.recipe_overrides:
+        sbc.update(stepper.recipe_overrides)
+    return sbc
+
+
+def set_recipe_overrides(
+    stepper: StepperState,
+    overrides: Optional[Dict[str, float]] = None,
+) -> StepperState:
+    """Set persistent recipe overrides on the stepper.
+
+    These overrides are applied on top of the SBC recipe at every step
+    (before any per-step feed_overrides). Pass None or {} to clear.
+
+    Valid keys: Fs, Fg, Foil, pressure, F_discharge, Fw, Fpaa.
+
+    Args:
+        stepper: Current stepper state.
+        overrides: Dict of recipe overrides, or None to clear.
+
+    Returns:
+        Updated StepperState with new recipe_overrides.
+    """
+    stepper.recipe_overrides = overrides if overrides else None
+    return stepper
+
+
+def stepper_to_batch_result(stepper: StepperState) -> tuple:
+    """Run remaining steps with default recipe and return (BatchResult, final_stepper).
+
+    If the stepper is already done, assembles the result from history.
+    If steps remain, runs them using step_simulation for each.
+
+    Returns:
+        Tuple of (BatchResult, StepperState). The stepper has full history
+        and done=True, so callers can continue using it for observation,
+        cost_summary, get_history, etc.
+    """
+    # Run remaining steps with default recipe if not done
+    while not stepper.done:
+        try:
+            stepper = step_simulation(stepper)
+        except (ValueError, RuntimeError):
+            # ODE solver hit max_steps (e.g. low volume + high discharge rate).
+            # Mark as done and return what we have so far.
+            stepper.done = True
+            break
+
+    # Build BatchResult from history
+    batch_data = _history_to_batch_data(stepper)
+    stats = compute_batch_statistics(batch_data, stepper.h)
+
+    result = BatchResult(
+        data=batch_data,
+        stats=stats,
+        config=stepper.config,
+        initial_conditions=stepper.x0,
+        parameters=stepper.params,
+    )
+    return result, stepper
+
+
+def stepper_to_dataframe(stepper: StepperState) -> pd.DataFrame:
+    """Export stepper history as a pandas DataFrame."""
+    return pd.DataFrame(stepper.history)
+
+
+# ---- Internal helpers ----
+
+def _stepper_obs_dict(stepper: StepperState) -> Dict[str, Any]:
+    """Build observation dict from current stepper state."""
+    s = stepper.state
+    return _stepper_obs_dict_with_inputs(
+        s, stepper.last_inputs,
+        float(stepper.t[stepper.k - 1]), stepper.k, stepper.done,
+    )
+
+
+def _stepper_obs_dict_with_inputs(
+    state: SimulationState,
+    inputs: Optional[ControlInputs],
+    time_hours: float,
+    step: int,
+    done: bool,
+) -> Dict[str, Any]:
+    """Build observation dict from state + inputs."""
+    obs = {
+        "step": step,
+        "time_hours": time_hours,
+        "done": done,
+        # Primary observables
+        "substrate": float(state.S),
+        "dissolved_oxygen": float(state.DO2),
+        "penicillin": float(state.P),
+        "biomass": float(state.a0 + state.a1 + state.a3 + state.a4),
+        "volume": float(state.V),
+        "temperature": float(state.T),
+        "ph": -math.log10(max(float(state.pH_H), 1e-14)),
+        "viscosity": float(state.viscosity),
+        # Gas phase
+        "co2_offgas": float(state.CO2outgas),
+        "o2_offgas": float(state.O2),
+        # Chemicals
+        "paa": float(state.PAA),
+        "nh3": float(state.NH3),
+        # Growth rates
+        "mu_x": float(state.mu_X_calc),
+        "mu_p": float(state.mu_P_calc),
+        # Biomass regions
+        "a0": float(state.a0),
+        "a1": float(state.a1),
+        "a3": float(state.a3),
+        "a4": float(state.a4),
+    }
+    if inputs is not None:
+        obs["Fs"] = float(inputs.Fs)
+        obs["Fg"] = float(inputs.Fg)
+        obs["Foil"] = float(inputs.Foil)
+        obs["Fpaa"] = float(inputs.Fpaa)
+        obs["Fw"] = float(inputs.Fw)
+        obs["Fa"] = float(inputs.Fa)
+        obs["Fb"] = float(inputs.Fb)
+        obs["Fc"] = float(inputs.Fc)
+        obs["Fh"] = float(inputs.Fh)
+        obs["pressure"] = float(inputs.pressure)
+        obs["Fremoved"] = float(inputs.Fremoved)
+    return obs
+
+
+def _history_to_batch_data(stepper: StepperState) -> BatchData:
+    """Convert stepper history list to BatchData for BatchResult."""
+    from indpensim.core.types import Channel
+
+    hist = stepper.history
+    N = len(hist)
+    tv = jnp.array([h["time_hours"] for h in hist])
+
+    def _ch(name, unit, key):
+        vals = jnp.array([h.get(key, 0.0) for h in hist])
+        return Channel(name=name, y_unit=unit, y=vals, t=tv)
+
+    # For pH, store as H+ internally (matching BatchData convention)
+    pH_vals = jnp.array([10.0 ** (-h.get("ph", 6.5)) for h in hist])
+
+    return BatchData(
+        S=_ch("Substrate", "g/L", "substrate"),
+        DO2=_ch("Dissolved oxygen", "mg/L", "dissolved_oxygen"),
+        X=_ch("Biomass", "g/L", "biomass"),
+        P=_ch("Penicillin", "g/L", "penicillin"),
+        V=_ch("Volume", "L", "volume"),
+        Wt=_ch("Weight", "kg", "volume"),  # approximate
+        pH=Channel(name="pH", y_unit="mol/L", y=pH_vals, t=tv),
+        T=_ch("Temperature", "K", "temperature"),
+        Q=_ch("Heat", "kJ", "step"),  # placeholder
+        Viscosity=_ch("Viscosity", "cP", "viscosity"),
+        Culture_age=_ch("Culture age", "h", "time_hours"),
+        a0=_ch("Biomass A0", "g/L", "a0"),
+        a1=_ch("Biomass A1", "g/L", "a1"),
+        a3=_ch("Biomass A3", "g/L", "a3"),
+        a4=_ch("Biomass A4", "g/L", "a4"),
+        Fg=_ch("Aeration", "m3/h", "Fg"),
+        RPM=Channel(name="RPM", y_unit="RPM", y=jnp.full(N, 100.0), t=tv),
+        Fs=_ch("Substrate feed", "L/h", "Fs"),
+        Foil=_ch("Oil feed", "L/h", "Foil"),
+        Fa=_ch("Acid flow", "L/h", "Fa"),
+        Fb=_ch("Base flow", "L/h", "Fb"),
+        Fc=_ch("Cooling water", "L/h", "Fc"),
+        Fh=_ch("Heating water", "L/h", "Fh"),
+        Fw=_ch("Water injection", "L/h", "Fw"),
+        Fpaa=_ch("PAA feed", "L/h", "Fpaa"),
+        pressure=_ch("Pressure", "bar", "pressure"),
+        Fremoved=_ch("Discharge", "L/h", "Fremoved"),
+        O2=_ch("O2 offgas", "%", "o2_offgas"),
+        CO2outgas=_ch("CO2 offgas", "%", "co2_offgas"),
+        CO2_d=_ch("Dissolved CO2", "mg/L", "co2_offgas"),  # approximate
+        PAA=_ch("PAA", "mg/L", "paa"),
+        NH3=_ch("NH3", "mg/L", "nh3"),
+        mu_P_calc=_ch("mu_P", "1/h", "mu_p"),
+        mu_X_calc=_ch("mu_X", "1/h", "mu_x"),
+        # Derived channels (OUR, CER) — compute from history
+        OUR=Channel(name="OUR", y_unit="g/L/h", y=jnp.zeros(N), t=tv),
+        CER=Channel(name="CER", y_unit="g/L/h", y=jnp.zeros(N), t=tv),
+        # Vacuoles — zeros for stepper (not tracked step-by-step)
+        n0=Channel(name="n0", y_unit="-", y=jnp.zeros(N), t=tv),
+        n1=Channel(name="n1", y_unit="-", y=jnp.zeros(N), t=tv),
+        n2=Channel(name="n2", y_unit="-", y=jnp.zeros(N), t=tv),
+        n3=Channel(name="n3", y_unit="-", y=jnp.zeros(N), t=tv),
+        n4=Channel(name="n4", y_unit="-", y=jnp.zeros(N), t=tv),
+        n5=Channel(name="n5", y_unit="-", y=jnp.zeros(N), t=tv),
+        n6=Channel(name="n6", y_unit="-", y=jnp.zeros(N), t=tv),
+        n7=Channel(name="n7", y_unit="-", y=jnp.zeros(N), t=tv),
+        n8=Channel(name="n8", y_unit="-", y=jnp.zeros(N), t=tv),
+        n9=Channel(name="n9", y_unit="-", y=jnp.zeros(N), t=tv),
+        nm=Channel(name="nm", y_unit="-", y=jnp.zeros(N), t=tv),
+        phi0=Channel(name="phi0", y_unit="-", y=jnp.zeros(N), t=tv),
+        # Reference channels
+        Fault_ref=Channel(name="Fault ref", y_unit="-", y=jnp.zeros(N), t=tv),
+        Control_ref=Channel(name="Control ref", y_unit="-", y=jnp.zeros(N), t=tv),
+        Batch_ref=Channel(
+            name="Batch ref", y_unit="-",
+            y=jnp.full(N, float(stepper.config.batch_number)), t=tv,
+        ),
+        # Offline measurements — NaN
+        P_offline=Channel(name="Offline P", y_unit="g/L", y=jnp.full(N, float("nan")), t=tv),
+        X_offline=Channel(name="Offline X", y_unit="g/L", y=jnp.full(N, float("nan")), t=tv),
+        PAA_offline=Channel(name="Offline PAA", y_unit="mg/L", y=jnp.full(N, float("nan")), t=tv),
+        NH3_offline=Channel(name="Offline NH3", y_unit="mg/L", y=jnp.full(N, float("nan")), t=tv),
+        Viscosity_offline=Channel(name="Offline viscosity", y_unit="cP", y=jnp.full(N, float("nan")), t=tv),
+    )
