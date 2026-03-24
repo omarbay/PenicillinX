@@ -37,7 +37,7 @@ from indpensim.simulation import indpensim
 
 def _load_oracle():
     """Load oracle_data.mat or skip."""
-    oracle_path = Path(__file__).parent.parent.parent / "IndPenSim_V2.01" / "oracle_data.mat"
+    oracle_path = Path(__file__).with_name("oracle_data.mat")
     try:
         return sio.loadmat(str(oracle_path), simplify_cells=True)
     except OSError:

@@ -157,7 +157,7 @@ ACTION_SPACE_INFO = {
     "pressure": {"min": 0.5, "max": 2.0, "unit": "bar", "desc": "Vessel head pressure"},
     "t_setpoint": {"min": 293, "max": 308, "unit": "K", "desc": "Temperature setpoint"},
     "ph_setpoint": {"min": 5.0, "max": 8.0, "unit": "", "desc": "pH setpoint"},
-    "fremoved": {"min": 0, "max": 5000, "unit": "L/h", "desc": "Product harvest rate"},
+    "fremoved": {"min": -5000, "max": 0, "unit": "L/h", "desc": "Product harvest rate (negative = outflow)"},
     "fa_acid": {"min": 0, "max": 225, "unit": "L/h", "desc": "Acid flow rate (direct mode)"},
     "fb_base": {"min": 0, "max": 225, "unit": "L/h", "desc": "Base flow rate (direct mode)"},
     "fc_cooling": {"min": 0, "max": 1500, "unit": "L/h", "desc": "Cooling water flow (direct mode)"},

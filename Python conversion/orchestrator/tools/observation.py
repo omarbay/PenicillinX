@@ -6,9 +6,11 @@ from typing import List, Optional
 
 from orchestrator.services import cumulative_harvested_kg, in_reactor_kg, hours_to_steps
 from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._helpers import get_env_or_raise, with_session
 
 
 @mcp.tool()
+@with_session
 def observe_batch(session_id: str) -> dict:
     """Get current bioreactor sensor readings and recipe defaults.
 
@@ -32,7 +34,7 @@ def observe_batch(session_id: str) -> dict:
     Args:
         session_id: Session ID from start_batch.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     obs = env.get_observation()
     recipe = env.get_recipe_defaults()
     stepper = env._stepper
@@ -118,6 +120,7 @@ def observe_multiple(session_ids: List[str]) -> dict:
 
 
 @mcp.tool()
+@with_session
 def get_batch_summary(session_id: str) -> dict:
     """Get production metrics and yield analysis for the current batch.
 
@@ -131,7 +134,7 @@ def get_batch_summary(session_id: str) -> dict:
     Args:
         session_id: Session ID from start_batch.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     obs = env.get_observation()
     df = env.get_history()
 
@@ -158,6 +161,7 @@ def get_batch_summary(session_id: str) -> dict:
 
 
 @mcp.tool()
+@with_session
 def get_history(
     session_id: str,
     variables: Optional[List[str]] = None,
@@ -192,7 +196,7 @@ def get_history(
     Returns:
         Dict with requested time series arrays and metadata.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     df = env.get_history()
 
     # Time filtering
@@ -225,6 +229,7 @@ def get_history(
 
 
 @mcp.tool()
+@with_session
 def get_recipe(session_id: str, at_hour: Optional[float] = None) -> dict:
     """Show the SBC recipe setpoints at the current or specified time.
 
@@ -242,7 +247,7 @@ def get_recipe(session_id: str, at_hour: Optional[float] = None) -> dict:
     Returns:
         Recipe setpoints and current time info.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     obs = env.get_observation()
 
     if at_hour is not None:

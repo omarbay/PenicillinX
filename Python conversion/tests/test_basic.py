@@ -540,6 +540,7 @@ class TestExportMethods:
 
         assert "config" in d and "stats" in d and "data" in d
         assert "S" in d["data"] and "P" in d["data"]
+        assert "batch_length" in d["stats"]
 
 
 class TestMultipleBatches:
@@ -613,7 +614,7 @@ class TestMultipleBatches:
 
 
 class TestOfflineMeasurements:
-    """Tests for offline measurement channels (Issue 2)."""
+    """Tests for offline measurement channels."""
 
     def test_offline_channels_exist(self):
         from indpensim.api import simulate_batch
@@ -713,6 +714,23 @@ class TestParameterVariation:
         assert abs(p.mu_p - defaults.mu_p) / defaults.mu_p < 0.5
 
 
+class TestParameterValidation:
+    """Validation checks for physical parameter bounds."""
+
+    def test_model_parameters_validate_accepts_defaults(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters()
+        ModelParameters.validate(params)
+
+    def test_model_parameters_validate_rejects_negative_growth_rate(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(mu_p=-0.01)
+        with pytest.raises(ValueError, match="mu_p"):
+            ModelParameters.validate(params)
+
+
 class TestPhysicsInvariants:
     """Physics invariant checks and round-trip serialization."""
 
@@ -724,6 +742,23 @@ class TestPhysicsInvariants:
         arr = state.to_array()
         state2 = SimulationState.from_array(arr)
         assert bool(jnp.allclose(state.to_array(), state2.to_array()))
+
+    def test_state_order_round_trip_mapping(self):
+        from indpensim.core.types import InitialConditions, SimulationState, _STATE_ORDER
+
+        state = SimulationState.from_initial_conditions(InitialConditions())
+        arr = state.to_array()
+
+        for idx, field in enumerate(_STATE_ORDER[:15]):
+            assert float(arr[idx]) == pytest.approx(float(getattr(state, field)))
+
+        assert bool(jnp.allclose(arr[15:25], state.n))
+
+        for idx, field in enumerate(_STATE_ORDER[15:], start=25):
+            assert float(arr[idx]) == pytest.approx(float(getattr(state, field)))
+
+        restored = SimulationState.from_array(arr)
+        assert bool(jnp.allclose(restored.to_array(), arr))
 
     def test_states_in_physical_range(self):
         from indpensim.api import simulate_batch

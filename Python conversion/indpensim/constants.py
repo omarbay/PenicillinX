@@ -99,3 +99,187 @@ FLOW_MIN: float = 1e-4
 # fctrl_indpensim.m which uses 0.204 (accounting for humidity/CO2 in air).
 # MATLAB indpensim.m line ~430.
 O2_INLET_FRACTION: float = 0.204
+
+# ---------------------------------------------------------------------------
+# Gas composition and molar constants
+# (MATLAB: indpensim.m, indpensim_ode.m)
+# ---------------------------------------------------------------------------
+
+# Nitrogen mole fraction in inlet air (dry).
+# MATLAB indpensim.m: 0.7902 used in OUR/CER off-gas balance.
+N2_INLET_FRACTION: float = 0.7902
+
+# Oxygen molecular weight [g/mol].  Used in OUR calculation: 32 g/mol / 22.4 L/mol.
+O2_MW: float = 32.0
+
+# Carbon dioxide molecular weight [g/mol].  Used in CER calculation.
+CO2_MW: float = 44.0
+
+# Dry air molecular weight [g/mol].  Used in off-gas mole fraction denominator.
+AIR_MW: float = 28.97
+
+# Molar volume of ideal gas at STP [L/mol] (0°C, 1 atm).
+MOLAR_VOLUME_STP: float = 22.4
+
+# CER scaling factor applied to CO2 mole fraction in off-gas balance.
+# MATLAB indpensim.m line ~365.
+CER_SCALING_FACTOR: float = 0.65
+
+# CER offset term in off-gas N2-balance calculation.
+# MATLAB indpensim.m line ~365.
+CER_OFFSET: float = 0.033
+
+# Minimum off-gas denominator to avoid divide-by-zero in N2-balance.
+OFFGAS_MIN_FRACTION: float = 0.01
+
+# ---------------------------------------------------------------------------
+# Physical constants for ODE calculations
+# (MATLAB: indpensim_ode.m)
+# ---------------------------------------------------------------------------
+
+# Base broth density [kg/m³] used in pressure/viscosity calculations.
+# MATLAB indpensim_ode.m line ~240.
+BROTH_BASE_DENSITY_KG_M3: float = 1100.0
+
+# Acceleration due to gravity [m/s²].
+GRAVITY: float = 9.81
+
+# Unit conversion: Pa → bar  (1 Pa = 1e-5 bar).
+PRESSURE_PA_TO_BAR: float = 1e-5
+
+# Minimum viscosity value [cP]; broth below this threshold is clamped.
+# Prevents unrealistic low-viscosity states. MATLAB indpensim_ode.m: if visc <= 4.
+VISCOSITY_THRESHOLD: float = 4.0
+VISCOSITY_MIN: float = 1.0
+
+# Viscosity scaling divisor used in power-number correlation.
+# MATLAB indpensim_ode.m line ~497: vis_scaled = viscosity / 100.
+VISCOSITY_SCALING: float = 100.0
+
+# ---------------------------------------------------------------------------
+# Rushton-impeller gas-liquid power correlation (Eq. from indpensim_ode.m)
+# P_g = POWER_LAW_COEFF * (P0² * N * D³ / Q_g^0.56)^POWER_LAW_EXP
+# Reference: Nienow (1990) / original MATLAB indpensim_ode.m line ~465.
+# ---------------------------------------------------------------------------
+
+POWER_LAW_COEFF: float = 0.706
+POWER_LAW_EXP: float = 0.45
+
+# ---------------------------------------------------------------------------
+# Henry's law: CO2 solubility temperature dependence
+# Henrys_c_co2 = exp(HENRYS_CO2_A - HENRYS_CO2_B / max(T - HENRYS_CO2_C, 1.0))
+# MATLAB indpensim_ode.m line ~611.
+# ---------------------------------------------------------------------------
+
+HENRYS_CO2_A: float = 11.25
+HENRYS_CO2_B: float = 395.9
+HENRYS_CO2_C: float = 175.9
+
+# ---------------------------------------------------------------------------
+# Inhibition kinetics constants
+# (MATLAB: indpensim_ode.m)
+# ---------------------------------------------------------------------------
+
+# Scale factor in all smooth-step inhibition terms: 0.5 * (1 ± tanh(...)).
+# Normalises the tanh to the range [0, 1].
+INHIBITION_TANH_SCALE: float = 0.5
+
+# Penicillin inhibition scaling factor in inhibition model 2.
+# MATLAB indpensim_ode.m line ~330.
+PENICILLIN_INHIBITION_SCALE: float = 2.5
+
+# Default hydrolysis rate mu_h when inhibition flag is 0 (no inhibition).
+# MATLAB indpensim_ode.m line ~274.
+MU_H_DEFAULT_NO_INHIB: float = 0.003
+
+# ---------------------------------------------------------------------------
+# Water chemistry
+# ---------------------------------------------------------------------------
+
+# Water ion product Kw = [H+][OH-] at 25°C [mol²/L²].
+# Used in both pH_H_basic and the pH quadratic formula: 4*Kw appears as the
+# discriminant constant.  All pH chemistry constants derive from this.
+KW_WATER: float = 1e-14
+
+# Guard against log10(0) when converting pH_H → pH.
+PH_UNDERFLOW_MIN: float = 1e-30
+
+# ---------------------------------------------------------------------------
+# Vacuole population balance
+# ---------------------------------------------------------------------------
+
+# Number of size bins in the vacuole population model.
+# MATLAB indpensim_ode.m: n is a 10-element vector.
+VACUOLE_N_BINS: int = 10
+
+# Smallest vacuole mean radius [m].  Used as r_means[0].
+# MATLAB indpensim_ode.m line ~357: r_means = 1.5e-4 + arange(9) * delta_r.
+VACUOLE_INITIAL_RADIUS: float = 1.5e-4
+
+# ---------------------------------------------------------------------------
+# ODE adaptive solver settings
+# (MATLAB: indpensim.m uses fixed-step RK4; Python uses diffrax adaptive)
+# ---------------------------------------------------------------------------
+
+# Relative and absolute tolerances for the adaptive ODE solver (dopri5 / kvaerno5).
+ODE_RTOL: float = 1e-3
+ODE_ATOL: float = 1e-6
+
+# Maximum number of internal steps for adaptive solver before giving up.
+ADAPTIVE_SOLVER_MAX_STEPS: int = 2000
+
+# Maximum number of internal steps for the Euler fallback solver.
+EULER_SOLVER_MAX_STEPS: int = 16 ** 4  # 65 536
+
+# ---------------------------------------------------------------------------
+# MATLAB fault type ramp parameters
+# (MATLAB: fctrl_indpensim.m — sensor drift faults types 6 and 7)
+# ---------------------------------------------------------------------------
+
+# Ramp window: temperature error ramps from 0 to FAULT_T_DRIFT_MAX over steps
+# FAULT_RAMP_START_STEP..FAULT_RAMP_END_STEP, then holds.
+# pH error ramps similarly to FAULT_PH_DRIFT_MAX.
+FAULT_RAMP_START_STEP: int = 200
+FAULT_RAMP_END_STEP: int = 800
+FAULT_RAMP_SPAN: float = float(FAULT_RAMP_END_STEP - FAULT_RAMP_START_STEP)  # 600.0
+FAULT_T_DRIFT_MAX: float = 0.4   # Maximum temperature sensor drift [K]
+FAULT_PH_DRIFT_MAX: float = 0.1  # Maximum pH sensor drift [pH units]
+
+# ---------------------------------------------------------------------------
+# Offline measurement sampling
+# (MATLAB: indpensim.m — off-line measurement logic)
+# ---------------------------------------------------------------------------
+
+# Offline measurements are taken every OFFLINE_SAMPLE_INTERVAL steps.
+# At h=0.2 h/step this equals one measurement every 2.4 h.
+OFFLINE_SAMPLE_INTERVAL: int = 12
+
+# Steps of lab-processing delay before an offline measurement is available.
+# At h=0.2 h/step this equals 0.8 h delay.
+OFFLINE_SAMPLE_DELAY: int = 4
+
+# ---------------------------------------------------------------------------
+# Growth-rate history buffer (muX decline detector)
+# ---------------------------------------------------------------------------
+
+# Length of the rolling window used to detect declining muX (biomass growth rate).
+# Set to 2 * ODE_SUBSTEPS = 2 * 20 = 40 sampling intervals stored per check.
+# MATLAB indpensim.m uses a 66-element history; kept here to match exactly.
+MUX_HISTORY_LENGTH: int = 66
+
+# Minimum step index before muX-decline detection is activated.
+MUX_REDUCTION_STEP_THRESHOLD: int = 65
+
+# Minimum number of declining muX values in the window to trigger reduction.
+MUX_DECLINING_COUNT_THRESHOLD: int = 63
+
+# ---------------------------------------------------------------------------
+# PID controller numerical thresholds
+# (MATLAB: PIDSimple3.m)
+# ---------------------------------------------------------------------------
+
+# Integral time below this threshold disables the integral term (avoids 1/0).
+PID_TI_MIN_THRESHOLD: float = 1e-7
+
+# Derivative time below this threshold disables the derivative term.
+PID_TD_MIN_THRESHOLD: float = 0.001

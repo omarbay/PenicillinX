@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import math
 import secrets
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Literal, Optional, Dict, Any, List
 import jax
@@ -43,11 +44,13 @@ from indpensim.disturbances.generator import (
     create_zero_disturbances,
 )
 from indpensim.core.solver import solve_step
+from indpensim.core.chemistry import pH_H_to_pH
 from indpensim.control.pid import pid_controller
 from indpensim.control.sbc import get_sbc_inputs
 from indpensim.control.faults import (
     apply_faults,
     apply_custom_faults,
+    apply_all_faults,
     CustomFault,
     inject_custom_fault,
     clear_custom_fault,
@@ -62,6 +65,13 @@ from indpensim.constants import (
     TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD,
     TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD,
     FLOW_MIN, O2_INLET_FRACTION,
+    MUX_HISTORY_LENGTH,
+    MUX_REDUCTION_STEP_THRESHOLD,
+    MUX_DECLINING_COUNT_THRESHOLD,
+    OFFLINE_SAMPLE_INTERVAL,
+    OFFLINE_SAMPLE_DELAY,
+    ODE_RTOL,
+    ODE_ATOL,
 )
 import numpy as np
 from indpensim.simulation import (
@@ -104,6 +114,38 @@ class SimulationConfig:
     inhib_mode: Literal[0, 1, 2] = 2
     T_setpoint: float = 298.0
     pH_setpoint: float = 6.5
+    ode_rtol: float = ODE_RTOL
+    ode_atol: float = ODE_ATOL
+
+
+class ControlStrategy(ABC):
+    """Abstraction for mapping high-level control mode to legacy flags."""
+
+    @abstractmethod
+    def to_flags(self) -> tuple[int, int]:
+        """Return (SBC, PRBS) control flags."""
+
+
+class RecipeControlStrategy(ControlStrategy):
+    """Sequential Batch Control mode (recipe-driven autopilot)."""
+
+    def to_flags(self) -> tuple[int, int]:
+        return 0, 0
+
+
+class OperatorControlStrategy(ControlStrategy):
+    """Operator mode with PRBS perturbations."""
+
+    def to_flags(self) -> tuple[int, int]:
+        return 1, 1
+
+
+def _resolve_control_strategy(name: str) -> ControlStrategy:
+    if name == "recipe":
+        return RecipeControlStrategy()
+    if name == "operator":
+        return OperatorControlStrategy()
+    raise ValueError(f"Unsupported control_strategy '{name}'. Expected 'recipe' or 'operator'.")
 
 
 @dataclass
@@ -202,6 +244,8 @@ def simulate_batch(
     T_setpoint: float = 298.0,
     pH_setpoint: float = 6.5,
     inhib_mode: int = 2,
+    ode_rtol: float = ODE_RTOL,
+    ode_atol: float = ODE_ATOL,
 ) -> BatchResult:
     """Run a complete batch simulation.
     
@@ -247,7 +291,12 @@ def simulate_batch(
         T_setpoint=T_setpoint,
         pH_setpoint=pH_setpoint,
         inhib_mode=inhib_mode,
+        ode_rtol=ode_rtol,
+        ode_atol=ode_atol,
     )
+
+    strategy = _resolve_control_strategy(control_strategy)
+    sbc_flag, prbs_flag = strategy.to_flags()
     
     # Create initial conditions
     if custom_initial_conditions is not None:
@@ -267,8 +316,8 @@ def simulate_batch(
     
     # Create control flags
     ctrl_flags = ControlFlags(
-        SBC=0 if control_strategy == "recipe" else 1,
-        PRBS=1 if control_strategy == "operator" else 0,
+        SBC=sbc_flag,
+        PRBS=prbs_flag,
         Fixed_Batch_length=0,
         IC=0,
         Inhib=config.inhib_mode,
@@ -278,8 +327,8 @@ def simulate_batch(
         Raman_spec=1 if raman_enabled else 0,
         T_sp=T_setpoint,
         pH_sp=pH_setpoint,
-        Off_line_m=12,
-        Off_line_delay=4,
+        Off_line_m=OFFLINE_SAMPLE_INTERVAL,
+        Off_line_delay=OFFLINE_SAMPLE_DELAY,
         Batch_Num=batch_number,
     )
     
@@ -300,6 +349,8 @@ def simulate_batch(
         ctrl_flags=ctrl_flags,
         disturbances=disturbances,
         solver="dopri5",
+        ode_rtol=config.ode_rtol,
+        ode_atol=config.ode_atol,
     )
 
     # Compute statistics
@@ -331,6 +382,8 @@ def simulate_multiple_batches(
     pH_setpoint: float = 6.5,
     inhib_mode: int = 2,
     solver: str = "dopri5",
+    ode_rtol: float = ODE_RTOL,
+    ode_atol: float = ODE_ATOL,
 ) -> list[BatchResult]:
     """Run multiple batch simulations in parallel using jax.vmap.
 
@@ -356,9 +409,12 @@ def simulate_multiple_batches(
     import time
 
     # Shared control flags (same for all batches)
+    strategy = _resolve_control_strategy(control_strategy)
+    sbc_flag, prbs_flag = strategy.to_flags()
+
     ctrl_flags = ControlFlags(
-        SBC=0 if control_strategy == "recipe" else 1,
-        PRBS=1 if control_strategy == "operator" else 0,
+        SBC=sbc_flag,
+        PRBS=prbs_flag,
         Fixed_Batch_length=0,
         IC=0,
         Inhib=inhib_mode,
@@ -368,8 +424,8 @@ def simulate_multiple_batches(
         Raman_spec=0,
         T_sp=T_setpoint,
         pH_sp=pH_setpoint,
-        Off_line_m=12,
-        Off_line_delay=4,
+        Off_line_m=OFFLINE_SAMPLE_INTERVAL,
+        Off_line_delay=OFFLINE_SAMPLE_DELAY,
         Batch_Num=1,  # placeholder, overridden per result
     )
 
@@ -417,6 +473,8 @@ def simulate_multiple_batches(
             T_setpoint=T_setpoint,
             pH_setpoint=pH_setpoint,
             inhib_mode=inhib_mode,
+            ode_rtol=ode_rtol,
+            ode_atol=ode_atol,
         ))
 
     # ---- Stack along batch dimension (axis 0) ----
@@ -445,6 +503,7 @@ def simulate_multiple_batches(
         jnp.array(pH_setpoint), jnp.array(T_setpoint),
         inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
         vis_flag=ctrl_flags.Vis, solver_type=solver,
+        ode_rtol=jnp.array(ode_rtol), ode_atol=jnp.array(ode_atol),
     )
     # Block until computation finishes (JAX is async)
     outputs_batched.block_until_ready()
@@ -585,7 +644,12 @@ def create_stepper(
         inhib_mode=config.inhib_mode,
         T_setpoint=config.T_setpoint,
         pH_setpoint=config.pH_setpoint,
+        ode_rtol=config.ode_rtol,
+        ode_atol=config.ode_atol,
     )
+
+    strategy = _resolve_control_strategy(config.control_strategy)
+    sbc_flag, prbs_flag = strategy.to_flags()
 
     # Initial conditions (same as simulate_batch lines 221-226)
     key, subkey = jr.split(key)
@@ -597,8 +661,8 @@ def create_stepper(
 
     # Control flags (same as simulate_batch lines 238-253)
     ctrl_flags = ControlFlags(
-        SBC=0 if config.control_strategy == "recipe" else 1,
-        PRBS=1 if config.control_strategy == "operator" else 0,
+        SBC=sbc_flag,
+        PRBS=prbs_flag,
         Fixed_Batch_length=0,
         IC=0,
         Inhib=config.inhib_mode,
@@ -608,8 +672,8 @@ def create_stepper(
         Raman_spec=1 if config.raman_enabled else 0,
         T_sp=config.T_setpoint,
         pH_sp=config.pH_setpoint,
-        Off_line_m=12,
-        Off_line_delay=4,
+        Off_line_m=OFFLINE_SAMPLE_INTERVAL,
+        Off_line_delay=OFFLINE_SAMPLE_DELAY,
         Batch_Num=config.batch_number,
     )
 
@@ -653,7 +717,7 @@ def create_stepper(
         Fh_prev=1e-4,
         Fb_prev=0.0,
         Fa_prev=0.0,
-        muX_hist=np.zeros(66),
+        muX_hist=np.zeros(MUX_HISTORY_LENGTH),
         last_inputs=None,
         history=[],
         done=False,
@@ -663,6 +727,85 @@ def create_stepper(
     stepper.history.append(_stepper_obs_dict(stepper))
 
     return stepper
+
+
+def _prepare_ph_history(pH_H_hist: List[float], k: int):
+    """Convert H+ concentration history to pH values with k-based initialisation."""
+    ph_0 = float(pH_H_to_pH(pH_H_hist[0]))
+    ph_1 = float(pH_H_to_pH(pH_H_hist[1]))
+    ph_2 = float(pH_H_to_pH(pH_H_hist[2]))
+    ph = ph_0
+    ph1 = ph_0 if k <= 2 else ph_1
+    ph2 = ph_0 if k <= 2 else (ph_1 if k <= 3 else ph_2)
+    return ph, ph1, ph2
+
+
+def _prepare_T_history(T_hist: List[float], k: int):
+    """Return T history triplet with k-based initialisation."""
+    temp = T_hist[0]
+    temp1 = T_hist[0] if k <= 2 else T_hist[1]
+    temp2 = T_hist[0] if k <= 2 else (T_hist[1] if k <= 3 else T_hist[2])
+    return temp, temp1, temp2
+
+
+def run_all_pid_controllers(
+    stepper: "StepperState",
+    k: int,
+    h: float,
+    pH_sp: float,
+    T_sp: float,
+):
+    """Run all four PID controllers (pH-base, pH-acid, T-cool, T-heat).
+
+    Returns (Fb, Fa, Fc, Fh).
+    """
+    ph, ph1, ph2 = _prepare_ph_history(stepper.pH_H_hist, k)
+    ph_err = pH_sp - ph
+    ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
+
+    Fb_base = float(pid_controller(
+        jnp.array(stepper.Fb_prev), jnp.array(ph_err), jnp.array(ph_err1),
+        jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
+        0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h,
+    ))
+    Fa_acid = float(pid_controller(
+        jnp.array(stepper.Fa_prev), jnp.array(ph_err), jnp.array(ph_err1),
+        jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
+        0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h,
+    ))
+
+    need_base = ph_err >= -PH_DEADBAND
+    need_acid = ph_err <= -PH_DEADBAND
+    if need_base:
+        Fb, Fa = Fb_base, 0.0
+    elif need_acid:
+        Fb, Fa = stepper.Fb_prev * 0.5, Fa_acid
+    else:
+        Fb, Fa = 0.0, 0.0
+
+    temp, temp1, temp2 = _prepare_T_history(stepper.T_hist, k)
+    temp_err = T_sp - temp
+    temp_err1 = temp_err if k <= 2 else (T_sp - temp1)
+
+    Fc_cool = float(pid_controller(
+        jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
+        jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
+        0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h,
+    ))
+    # MATLAB bug: heating PID uses Fc_prev, not Fh_prev
+    Fh_heat = float(pid_controller(
+        jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
+        jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
+        0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h,
+    ))
+
+    need_cool = temp_err <= TEMP_DEADBAND
+    Fc = Fc_cool if need_cool else stepper.Fc_prev * 0.3
+    Fh = stepper.Fh_prev * 0.1 if need_cool else Fh_heat
+    Fc = max(Fc, FLOW_MIN)
+    Fh = max(Fh, FLOW_MIN)
+
+    return Fb, Fa, Fc, Fh
 
 
 def step_simulation(
@@ -736,7 +879,6 @@ def step_simulation(
         Fpaa = sbc["Fpaa"]
 
         if use_pid:
-            # pH PID (replicates _scan_core lines 173-199)
             # Priority: explicit param > recipe_overrides > config default
             pH_sp = pH_setpoint if pH_setpoint is not None else (
                 stepper.recipe_overrides.get("pH_setpoint", ctrl_flags.pH_sp)
@@ -746,67 +888,7 @@ def step_simulation(
                 stepper.recipe_overrides.get("T_setpoint", ctrl_flags.T_sp)
                 if stepper.recipe_overrides else ctrl_flags.T_sp
             )
-
-            ph_0 = -math.log10(max(stepper.pH_H_hist[0], 1e-14))
-            ph_1 = -math.log10(max(stepper.pH_H_hist[1], 1e-14))
-            ph_2 = -math.log10(max(stepper.pH_H_hist[2], 1e-14))
-
-            ph = ph_0
-            ph1 = ph_0 if k <= 2 else ph_1
-            ph2 = ph_0 if k <= 2 else (ph_1 if k <= 3 else ph_2)
-            ph_err = pH_sp - ph
-            ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
-
-            Fb_base = float(pid_controller(
-                jnp.array(stepper.Fb_prev), jnp.array(ph_err), jnp.array(ph_err1),
-                jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
-                0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h,
-            ))
-            Fa_acid = float(pid_controller(
-                jnp.array(stepper.Fa_prev), jnp.array(ph_err), jnp.array(ph_err1),
-                jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
-                0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h,
-            ))
-
-            need_base = ph_err >= -PH_DEADBAND
-            need_acid = ph_err <= -PH_DEADBAND
-
-            if need_base:
-                Fb = Fb_base
-                Fa = 0.0
-            elif need_acid:
-                Fb = stepper.Fb_prev * 0.5
-                Fa = Fa_acid
-            else:
-                Fb = 0.0
-                Fa = 0.0
-
-            # Temperature PID (replicates _scan_core lines 201-223)
-            temp = stepper.T_hist[0]
-            temp1 = stepper.T_hist[0] if k <= 2 else stepper.T_hist[1]
-            temp2 = stepper.T_hist[0] if k <= 2 else (
-                stepper.T_hist[1] if k <= 3 else stepper.T_hist[2]
-            )
-            temp_err = T_sp - temp
-            temp_err1 = temp_err if k <= 2 else (T_sp - temp1)
-
-            Fc_cool = float(pid_controller(
-                jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
-                jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
-                0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h,
-            ))
-            # MATLAB bug: heating PID uses Fc_prev, not Fh_prev
-            Fh_heat = float(pid_controller(
-                jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
-                jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
-                0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h,
-            ))
-
-            need_cool = temp_err <= TEMP_DEADBAND
-            Fc = Fc_cool if need_cool else stepper.Fc_prev * 0.3
-            Fh = stepper.Fh_prev * 0.1 if need_cool else Fh_heat
-            Fc = max(Fc, FLOW_MIN)
-            Fh = max(Fh, FLOW_MIN)
+            Fb, Fa, Fc, Fh = run_all_pid_controllers(stepper, k, h, pH_sp, T_sp)
         else:
             Fb = 0.0
             Fa = 0.0
@@ -862,13 +944,13 @@ def step_simulation(
         Fb = float(final_inputs.Fb)
         Fa = float(final_inputs.Fa)
 
-    # mu_X decline protection (replicates _scan_core lines 233-237)
+    # mu_X decline protection (replicates _scan_core logic)
     muX_hist = stepper.muX_hist.copy()
     mux_max = float(params.mux_max)
-    if k > 65:
+    if k > MUX_REDUCTION_STEP_THRESHOLD:
         diffs = np.diff(muX_hist)
         n_declining = int(np.sum(diffs < 0))
-        if n_declining >= 63:
+        if n_declining >= MUX_DECLINING_COUNT_THRESHOLD:
             mux_max = float(muX_hist[-2]) * 5.0
 
     # Reset mu_P_calc / mu_X_calc to 0 (replicates _scan_core lines 239-241)
@@ -891,6 +973,8 @@ def step_simulation(
         viscosity_flag=ctrl_flags.Vis,
         disturbances=dist_tuple,
         solver_type="dopri5",
+        ode_rtol=stepper.config.ode_rtol,
+        ode_atol=stepper.config.ode_atol,
     )
 
     # Update PID history

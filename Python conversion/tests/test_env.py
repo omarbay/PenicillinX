@@ -1,6 +1,7 @@
 """Tests for orchestrator.env.FermentationEnv."""
 
 import pytest
+from unittest.mock import patch
 
 from orchestrator.env import FermentationEnv
 from orchestrator.schemas import Action, Observation, RewardInfo
@@ -8,11 +9,24 @@ from orchestrator.rewards import no_reward, penicillin_yield_reward
 
 
 @pytest.fixture
-def env():
-    """Create and reset a FermentationEnv with deterministic seed."""
+def fresh_env():
+    """FermentationEnv that has been reset but not stepped."""
     e = FermentationEnv(seed=42)
     e.reset()
     return e
+
+
+@pytest.fixture
+def stepped_env(fresh_env):
+    """FermentationEnv that has been reset and stepped once."""
+    fresh_env.step()
+    return fresh_env
+
+
+# Keep backward-compatible alias for existing tests
+@pytest.fixture
+def env(fresh_env):
+    return fresh_env
 
 
 class TestReset:
@@ -174,3 +188,80 @@ class TestDeterminism:
         o2, _, _, _ = e2.step()
         assert o1.penicillin == pytest.approx(o2.penicillin, rel=1e-6)
         assert o1.biomass == pytest.approx(o2.biomass, rel=1e-6)
+
+
+class TestSolverFailurePath:
+    def test_solver_exception_sets_done(self, fresh_env):
+        """RuntimeError from step_simulation → done=True without crashing."""
+        with patch("orchestrator.env.step_simulation", side_effect=RuntimeError("ODE diverged")):
+            obs, reward, done, info = fresh_env.step()
+        assert done is True
+        assert fresh_env.done is True
+
+    def test_solver_value_error_sets_done(self, fresh_env):
+        """ValueError from step_simulation (e.g. negative state) → done=True."""
+        with patch("orchestrator.env.step_simulation", side_effect=ValueError("negative volume")):
+            obs, reward, done, info = fresh_env.step()
+        assert done is True
+
+    def test_done_env_returns_without_advancing(self, fresh_env):
+        """After done=True, further step() calls return without advancing time."""
+        with patch("orchestrator.env.step_simulation", side_effect=RuntimeError("fail")):
+            fresh_env.step()
+        obs_before = fresh_env.get_observation()
+        obs_after, _, _, _ = fresh_env.step()
+        assert obs_before.step == obs_after.step
+
+
+class TestActionBoundsValidation:
+    """Action fields outside valid ranges raise ValueError."""
+
+    def test_fs_too_large(self, fresh_env):
+        with pytest.raises(ValueError, match="fs_feed_rate"):
+            fresh_env.step(Action(mode="setpoint", fs_feed_rate=9999.0))
+
+    def test_temperature_below_min(self, fresh_env):
+        with pytest.raises(ValueError, match="t_setpoint"):
+            fresh_env.step(Action(mode="setpoint", t_setpoint=200.0))
+
+    def test_temperature_above_max(self, fresh_env):
+        with pytest.raises(ValueError, match="t_setpoint"):
+            fresh_env.step(Action(mode="setpoint", t_setpoint=400.0))
+
+    def test_ph_out_of_range(self, fresh_env):
+        with pytest.raises(ValueError, match="ph_setpoint"):
+            fresh_env.step(Action(mode="setpoint", ph_setpoint=15.0))
+
+    def test_pressure_below_min(self, fresh_env):
+        with pytest.raises(ValueError, match="pressure"):
+            fresh_env.step(Action(mode="setpoint", pressure=0.1))
+
+    def test_harvest_positive_raises(self, fresh_env):
+        """fremoved must be non-positive (internal convention: negative = outflow)."""
+        with pytest.raises(ValueError, match="fremoved"):
+            fresh_env.step(Action(mode="setpoint", fremoved=1000.0))
+
+    def test_valid_action_does_not_raise(self, fresh_env):
+        """Confirm in-range values pass without error."""
+        obs, _, _, _ = fresh_env.step(Action(mode="setpoint", fs_feed_rate=80.0, t_setpoint=298.0))
+        assert obs.step == 2
+
+    def test_none_fields_are_skipped(self, fresh_env):
+        """None fields are not validated (they use recipe defaults)."""
+        obs, _, _, _ = fresh_env.step(Action(mode="setpoint", fs_feed_rate=None))
+        assert obs.step == 2
+
+
+class TestAdversarialState:
+    """Adversarial but valid actions should not crash the environment."""
+
+    def test_aggressive_harvest_stress(self, fresh_env):
+        action = Action(mode="setpoint", fremoved=-5000.0, fs_feed_rate=0.0, n_steps=20)
+        obs, _, done, _ = fresh_env.step(action)
+
+        # The env may terminate early if dynamics become unstable, but it should
+        # not crash and must return a valid observation payload.
+        assert isinstance(obs.step, int)
+        assert obs.step >= 2
+        assert done in (True, False)
+        assert obs.volume >= 0.0

@@ -13,10 +13,72 @@ Maps directly to MATLAB structures:
 
 from __future__ import annotations
 
+from enum import IntEnum
 from typing import NamedTuple
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 import equinox as eqx
+
+
+class StateIndex(IntEnum):
+    """Named indices into the flat 33-element ODE state array.
+
+    Using this enum instead of raw integer literals means that adding or
+    reordering a state variable only requires changing the enum and
+    ``_STATE_ORDER`` below — all other code that uses ``StateIndex`` is
+    automatically correct.
+
+    Mapping mirrors MATLAB Y(1:33) in indpensim_ode.m (1-indexed there,
+    0-indexed here).
+    """
+    S = 0
+    DO2 = 1
+    O2 = 2
+    P = 3
+    V = 4
+    Wt = 5
+    pH_H = 6
+    T = 7
+    Q = 8
+    viscosity = 9
+    culture_age = 10
+    a0 = 11
+    a1 = 12
+    a3 = 13
+    a4 = 14
+    # n[0]-n[9] occupy indices 15-24
+    n0 = 15
+    n1 = 16
+    n2 = 17
+    n3 = 18
+    n4 = 19
+    n5 = 20
+    n6 = 21
+    n7 = 22
+    n8 = 23
+    n9 = 24
+    nm = 25
+    phi0 = 26
+    CO2outgas = 27
+    CO2_d = 28
+    PAA = 29
+    NH3 = 30
+    mu_P_calc = 31
+    mu_X_calc = 32
+
+
+# Canonical field ordering for to_array() / from_array().
+# This is the single source of truth; the two methods derive from it.
+# Any reordering of state variables requires only editing this tuple.
+_STATE_ORDER = (
+    "S", "DO2", "O2", "P", "V", "Wt",
+    "pH_H", "T", "Q", "viscosity", "culture_age",
+    "a0", "a1", "a3", "a4",
+    # "n" is a 10-element sub-array at indices 15-24
+    "nm", "phi0",
+    "CO2outgas", "CO2_d", "PAA", "NH3",
+    "mu_P_calc", "mu_X_calc",
+)
 
 
 class InitialConditions(eqx.Module):
@@ -65,6 +127,41 @@ class InitialConditions(eqx.Module):
     NH3: float = 1700.0
     mux: float = 0.41
     mup: float = 0.041
+
+    def validate(self) -> None:
+        """Raise ValueError if any field is physically impossible.
+
+        Called before constructing a SimulationState so that bad inputs
+        produce a clear error at construction time rather than a cryptic
+        NaN deep inside the ODE.
+        """
+        errors: list[str] = []
+        if self.S < 0:
+            errors.append(f"S (substrate) must be >= 0, got {self.S}")
+        if self.DO2 < 0:
+            errors.append(f"DO2 must be >= 0, got {self.DO2}")
+        if self.X < 0:
+            errors.append(f"X (biomass) must be >= 0, got {self.X}")
+        if self.P < 0:
+            errors.append(f"P (penicillin) must be >= 0, got {self.P}")
+        if self.V <= 0:
+            errors.append(f"V (volume) must be > 0, got {self.V}")
+        if not (0.0 < self.pH < 14.0):
+            errors.append(f"pH must be in (0, 14), got {self.pH}")
+        if not (250.0 <= self.T <= 400.0):
+            errors.append(f"T (temperature) must be in [250, 400] K, got {self.T}")
+        if self.PAA < 0:
+            errors.append(f"PAA must be >= 0, got {self.PAA}")
+        if self.NH3 < 0:
+            errors.append(f"NH3 must be >= 0, got {self.NH3}")
+        if self.mux <= 0:
+            errors.append(f"mux must be > 0, got {self.mux}")
+        if self.mup <= 0:
+            errors.append(f"mup must be > 0, got {self.mup}")
+        if errors:
+            raise ValueError(
+                "Invalid InitialConditions:\n" + "\n".join(f"  • {e}" for e in errors)
+            )
 
 
 class ControlFlags(eqx.Module):
@@ -517,10 +614,10 @@ class BatchData(eqx.Module):
 
 class BatchStatistics(NamedTuple):
     """Batch production statistics.
-    
+
     Maps to MATLAB Xref.Stats in indpensim_run.m (lines 194-197).
     """
-    
+
     penicillin_harvested_during_batch: float
     penicillin_harvested_end_of_batch: float
     penicillin_yield_total: float

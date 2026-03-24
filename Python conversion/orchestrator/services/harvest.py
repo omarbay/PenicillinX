@@ -11,10 +11,18 @@ Reuse targets:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from orchestrator.env import FermentationEnv
 from orchestrator.schemas import Action, Observation
+from orchestrator.services.base import BaseService, ServiceError
+
+
+class HarvestService(BaseService):
+    """Harvest service — reactor drain and product recovery."""
+
+    logger = logging.getLogger(__name__)
 
 # ---- Constants ----
 

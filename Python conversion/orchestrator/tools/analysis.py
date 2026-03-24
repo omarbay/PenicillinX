@@ -11,6 +11,7 @@ from orchestrator.services import (
     compute_costs,
 )
 from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._helpers import get_env_or_raise, with_session
 
 
 @mcp.tool()
@@ -58,6 +59,7 @@ def compare_batches(session_ids: List[str]) -> dict:
 
 
 @mcp.tool()
+@with_session
 def get_phase(session_id: str) -> dict:
     """Detect the current fermentation phase.
 
@@ -78,13 +80,14 @@ def get_phase(session_id: str) -> dict:
     Returns:
         Phase name, confidence indicators, and reasoning.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     df = env.get_history()
     obs = env.get_observation()
     return classify_phase(df, obs).to_dict()
 
 
 @mcp.tool()
+@with_session
 def cost_summary(session_id: str) -> dict:
     """Estimate batch economics: input costs vs. penicillin value.
 
@@ -104,7 +107,7 @@ def cost_summary(session_id: str) -> dict:
     Returns:
         Cost breakdown, revenue, and profit estimate.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     df = env.get_history()
     obs = env.get_observation()
     harvested_kg = cumulative_harvested_kg(df)

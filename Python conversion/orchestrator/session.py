@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from indpensim.api import SimulationConfig
 from orchestrator.env import FermentationEnv
@@ -23,9 +23,23 @@ class SessionManager:
     Expired sessions are cleaned up on access or via cleanup_expired().
     """
 
-    def __init__(self, max_sessions: int = 100, ttl_seconds: float = 3600):
+    def __init__(
+        self,
+        max_sessions: int = 100,
+        ttl_seconds: float = 3600,
+        clock: Optional[Callable[[], float]] = None,
+    ):
+        """Create a SessionManager.
+
+        Args:
+            max_sessions: Maximum number of concurrent sessions.
+            ttl_seconds: Session TTL in seconds.
+            clock: Callable returning monotonic time. Defaults to
+                ``time.monotonic``. Inject a mock for deterministic tests.
+        """
         self._max_sessions = max_sessions
         self._ttl_seconds = ttl_seconds
+        self._clock: Callable[[], float] = clock or time.monotonic
         self._lock = threading.Lock()
         self._sessions: Dict[str, _SessionEntry] = {}
 
@@ -64,7 +78,7 @@ class SessionManager:
                 config=config, reward_fn=reward_fn, seed=seed, **overrides
             )
             self._sessions[session_id] = _SessionEntry(
-                env=env, created_at=time.monotonic()
+                env=env, created_at=self._clock()
             )
             return session_id
 
@@ -81,7 +95,7 @@ class SessionManager:
             if self._is_expired(entry):
                 del self._sessions[session_id]
                 raise KeyError(f"Session {session_id!r} has expired.")
-            entry.last_accessed = time.monotonic()
+            entry.last_accessed = self._clock()
             return entry.env
 
     def delete(self, session_id: str) -> None:
@@ -133,7 +147,7 @@ class SessionManager:
         return len(expired)
 
     def _is_expired(self, entry: _SessionEntry) -> bool:
-        return (time.monotonic() - entry.last_accessed) > self._ttl_seconds
+        return (self._clock() - entry.last_accessed) > self._ttl_seconds
 
 
 class _SessionEntry:

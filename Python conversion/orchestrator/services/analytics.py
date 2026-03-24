@@ -11,12 +11,20 @@ Reuse targets:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
 import pandas as pd
 
 from orchestrator.schemas import Observation
+from orchestrator.services.base import BaseService, ServiceError
+
+
+class AnalyticsService(BaseService):
+    """Analytics service — phase classification, yield, and time utilities."""
+
+    logger = logging.getLogger(__name__)
 
 # ---- Constants ----
 
@@ -161,7 +169,7 @@ def classify_phase(df: pd.DataFrame, obs: Observation) -> PhaseResult:
         pen_accumulating = float(pen_vals[-1]) > float(pen_vals[0]) + 0.01
 
     # Classification logic
-    if t < 5 or (mu_x_now < 0.001 and not biomass_growing):
+    if t < 5:
         phase = "lag"
         reason = (f"Early batch (t={t:.1f}h), mu_x={mu_x_now:.4f} near zero. "
                   "Culture is adapting to the bioreactor environment.")
@@ -175,19 +183,14 @@ def classify_phase(df: pd.DataFrame, obs: Observation) -> PhaseResult:
             phase = "growth"
             reason = (f"Biomass actively growing (mu_x={mu_x_now:.4f}). "
                       f"Penicillin production {'starting' if pen_accumulating else 'minimal'}.")
-    elif pen_accumulating and mu_p_now > 0.0001:
-        if not biomass_growing and mu_x_now < 0.0005 and mu_p_trend < 0:
-            phase = "decline"
-            reason = (f"Biomass stagnant, mu_p declining (trend={mu_p_trend:.5f}). "
-                      f"Culture aging — consider harvesting soon.")
-        else:
-            phase = "production"
-            reason = (f"Penicillin accumulating (mu_p={mu_p_now:.4f}). "
-                      f"Biomass {'stable' if not biomass_growing else 'still growing'}.")
     elif not biomass_growing and mu_x_now < 0.0005:
         phase = "decline"
         reason = (f"No biomass growth, mu_x={mu_x_now:.6f} near zero. "
                   f"Culture entering senescence.")
+    elif pen_accumulating and mu_p_now > 0.0001:
+        phase = "production"
+        reason = (f"Penicillin accumulating (mu_p={mu_p_now:.4f}). "
+                  f"Biomass {'stable' if not biomass_growing else 'still growing'}.")
     else:
         phase = "growth"
         reason = f"mu_x={mu_x_now:.4f}, biomass growing={biomass_growing}."

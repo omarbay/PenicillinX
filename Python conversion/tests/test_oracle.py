@@ -23,15 +23,15 @@ class TestOracle:
     
     @pytest.fixture
     def oracle_data(self):
-        """Load MATLAB oracle data from IndPenSim_V2.01/oracle_data.mat in the repo root.
+        """Load MATLAB oracle data from tests/oracle_data.mat.
 
         If the file is not found, the test is skipped.
         """
-        oracle_path = Path(__file__).parent.parent.parent / "IndPenSim_V2.01" / "oracle_data.mat"
+        oracle_path = Path(__file__).with_name("oracle_data.mat")
         try:
             return sio.loadmat(str(oracle_path), simplify_cells=True)
         except OSError:
-            pytest.skip(f"oracle_data.mat not found at {oracle_path}. Run oracle_runner.m in MATLAB first.")
+            pytest.skip(f"oracle_data.mat not found at {oracle_path}")
 
     def test_oracle_parity(self, oracle_data):
         """Compare full batch simulation against MATLAB results."""

@@ -1,0 +1,17 @@
+# Core runtime dependencies
+jax>=0.4.20
+jaxlib>=0.4.20
+diffrax>=0.4.0
+equinox>=0.11.0
+jaxtyping>=0.2.0
+numpy>=1.24.0
+scipy>=1.10.0
+pandas>=2.0.0
+matplotlib>=3.7.0
+
+# Orchestrator / MCP tooling
+mcp>=1.0.0
+
+# Test dependencies
+pytest>=7.0.0
+pytest-xdist>=3.0.0

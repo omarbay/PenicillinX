@@ -193,6 +193,11 @@ class ModelParameters(eqx.Module):
     
     # Heat transfer coefficient
     alpha_1: float = 2451.8       # par(105) Heat transfer coefficient [kJ/m³]
+
+    @classmethod
+    def validate(cls, params: "ModelParameters") -> None:
+        """Validate model parameters against basic physical bounds."""
+        _validate_parameter_bounds(params)
     
     def to_array(self) -> jnp.ndarray:
         """Convert parameters to flat array matching MATLAB par(1:105)."""
@@ -225,9 +230,58 @@ class ModelParameters(eqx.Module):
         ])
 
 
+def validate_parameters(params: ModelParameters) -> None:
+    """Validate model parameters against physical bounds.
+
+    Checks that the most critical parameters are positive (where required).
+    Raises ``ValueError`` on the first violated constraint.
+
+    Args:
+        params: Parameters to validate.
+
+    Raises:
+        ValueError: If any parameter violates its physical constraint.
+    """
+    ModelParameters.validate(params)
+
+
+def _validate_parameter_bounds(params: ModelParameters) -> None:
+    """Shared implementation for parameter validation entry points."""
+    # Specific growth rates must be positive
+    if params.mu_p <= 0:
+        raise ValueError(f"mu_p (penicillin growth rate) must be > 0, got {params.mu_p}")
+    if params.mux_max <= 0:
+        raise ValueError(f"mux_max (biomass growth rate) must be > 0, got {params.mux_max}")
+
+    # Densities must be positive
+    if params.rho_a0 <= 0:
+        raise ValueError(f"rho_a0 (A0 density) must be > 0, got {params.rho_a0}")
+    if params.rho_d <= 0:
+        raise ValueError(f"rho_d (degenerate density) must be > 0, got {params.rho_d}")
+
+    # Temperatures in reference range [250, 400] K
+    for attr in ("Tcin", "Tf", "Tw", "Th", "Tair", "T0", "Tv"):
+        val = float(getattr(params, attr))
+        if not (250.0 <= val <= 400.0):
+            raise ValueError(
+                f"Temperature parameter '{attr}' = {val} K is outside "
+                f"physical range [250, 400] K"
+            )
+
+    # Impeller count must be positive integer
+    if params.n_imp <= 0:
+        raise ValueError(f"n_imp (impeller count) must be > 0, got {params.n_imp}")
+
+    # Saturation constants must be positive
+    for attr in ("K_b", "K_diff", "K_e", "K_v"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Saturation constant '{attr}' must be > 0, got {val}")
+
+
 def create_default_parameters() -> ModelParameters:
     """Create parameters with default values from MATLAB.
-    
+
     Returns:
         ModelParameters with default values.
     """

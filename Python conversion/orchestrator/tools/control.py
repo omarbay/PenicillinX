@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Optional
 
-from orchestrator.schemas import Action
 from orchestrator.services import resolve_step_count, drain_reactor
+from orchestrator.schemas import Action
 from orchestrator.services.formatting import step_result
 from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._helpers import build_setpoint_action, get_env_or_raise, with_session
 
 
 @mcp.tool()
+@with_session
 def adjust_feeds(
     session_id: str,
     substrate_rate: Optional[float] = None,
@@ -49,22 +51,22 @@ def adjust_feeds(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
-    action = Action(
-        mode="setpoint",
-        fs_feed_rate=substrate_rate,
-        fg_aeration=aeration_rate,
-        foil_rate=oil_rate,
-        fpaa_rate=paa_rate,
-        fw_water=water_rate,
+    env = get_env_or_raise(session_id)
+    action = build_setpoint_action(
+        substrate_rate=substrate_rate,
+        aeration_rate=aeration_rate,
+        oil_rate=oil_rate,
+        paa_rate=paa_rate,
+        water_rate=water_rate,
         pressure=pressure,
-        fremoved=-abs(harvest_rate) if harvest_rate else None,
+        harvest_rate=harvest_rate,
     )
     obs, reward, done, info = env.step(action)
     return step_result(obs, reward, done, info)
 
 
 @mcp.tool()
+@with_session
 def adjust_environment(
     session_id: str,
     temperature_setpoint: Optional[float] = None,
@@ -89,7 +91,7 @@ def adjust_environment(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     action = Action(
         mode="setpoint",
         t_setpoint=temperature_setpoint,
@@ -100,6 +102,7 @@ def adjust_environment(
 
 
 @mcp.tool()
+@with_session
 def adjust_all(
     session_id: str,
     substrate_rate: Optional[float] = None,
@@ -136,7 +139,7 @@ def adjust_all(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     action = Action(
         mode="setpoint",
         fs_feed_rate=substrate_rate,
@@ -154,6 +157,7 @@ def adjust_all(
 
 
 @mcp.tool()
+@with_session
 def advance_time(
     session_id: str,
     n_steps: int = 0,
@@ -206,7 +210,7 @@ def advance_time(
     Returns:
         Observation after advancing, delta from start, and time info.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     prev_obs = env.get_observation()
 
     actual_steps = resolve_step_count(n_steps, hours)
@@ -229,6 +233,7 @@ def advance_time(
 
 
 @mcp.tool()
+@with_session
 def harvest(
     session_id: str,
     rate_L_per_h: float = 0.0,
@@ -270,7 +275,7 @@ def harvest(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
 
     if drain:
         prev_obs = env.get_observation()

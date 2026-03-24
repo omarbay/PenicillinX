@@ -10,6 +10,7 @@ at various time points. It passes at t=10h but fails at t=20h and beyond.
 import pytest
 import jax.numpy as jnp
 import scipy.io
+from pathlib import Path
 from indpensim.core.ode import compute_derivatives
 from indpensim.core.types import SimulationState, ControlInputs
 from indpensim.core.parameters import ModelParameters
@@ -17,7 +18,8 @@ from indpensim.core.parameters import ModelParameters
 
 def load_oracle_data():
     """Load oracle data and parameters."""
-    oracle = scipy.io.loadmat('tests/oracle_data.mat')
+    oracle_path = Path(__file__).with_name("oracle_data.mat")
+    oracle = scipy.io.loadmat(oracle_path)
     X_mat = oracle['X']
     par_mat = oracle['par'].flatten()
     
@@ -100,7 +102,6 @@ def compute_matlab_derivative(X_mat, field_name, idx, h=0.2):
         return (data[idx+1] - data[idx-1]) / (2 * h)
 
 
-@pytest.mark.xfail(reason="DO2 derivative divergence bug - expected to fail until fixed")
 def test_do2_derivative_at_t10h():
     """Test DO2 derivative at t=10h - SHOULD PASS."""
     X_mat, params = load_oracle_data()

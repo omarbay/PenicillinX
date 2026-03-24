@@ -244,6 +244,24 @@ class FermentationEnv:
         obs_dict = get_observation_from_stepper(self._stepper)
         return Observation.from_dict(obs_dict)
 
+    @staticmethod
+    def _validate_action(action: Action) -> None:
+        """Raise ValueError if any action field is outside its valid range.
+
+        Validates against ACTION_SPACE_INFO bounds.  Only non-None fields are
+        checked so that partial setpoint actions remain valid.
+        """
+        for field_name, bounds in ACTION_SPACE_INFO.items():
+            val = getattr(action, field_name, None)
+            if val is None:
+                continue
+            lo, hi = bounds["min"], bounds["max"]
+            if not (lo <= val <= hi):
+                raise ValueError(
+                    f"Action field '{field_name}' = {val} is outside "
+                    f"valid range [{lo}, {hi}] {bounds['unit']}"
+                )
+
     def _resolve_action(
         self, action: Optional[Action]
     ) -> Tuple[Optional[ControlInputs], bool, Optional[float], Optional[float], Optional[Dict]]:
@@ -257,6 +275,8 @@ class FermentationEnv:
         """
         if action is None:
             return None, True, None, None, None
+
+        self._validate_action(action)
 
         if action.mode == "setpoint":
             # Collect non-None feed overrides

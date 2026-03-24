@@ -83,30 +83,46 @@ DEFAULT_RECIPES = SBCRecipes()
 
 def get_setpoint_from_recipe(recipe: Dict[int, float], k: int) -> float:
     """Look up setpoint from recipe table.
-    
-    Finds the setpoint for the highest time step <= k.
-    
+
+    Finds the setpoint for the lowest time step >= k. If k is before
+    the first entry, the first entry's value is returned. If k is past
+    the last entry, the last entry's value is returned.
+
     Args:
-        recipe: Dict mapping time step to setpoint
-        k: Current time step
-        
+        recipe: Dict mapping time step to setpoint value.  Must not be empty.
+        k: Current time step.
+
     Returns:
-        Setpoint value for time step k
-        
+        Setpoint value for time step k.
+
+    Raises:
+        ValueError: If recipe is empty.
+
     Example:
         >>> recipe = {10: 5.0, 50: 10.0, 100: 15.0}
         >>> get_setpoint_from_recipe(recipe, 75)
-        10.0
+        15.0
+        >>> get_setpoint_from_recipe(recipe, 5)
+        5.0
+        >>> get_setpoint_from_recipe(recipe, 200)
+        15.0
     """
+    if not recipe:
+        raise ValueError(
+            "get_setpoint_from_recipe: recipe dict is empty. "
+            "Every SBC channel must have at least one entry."
+        )
+
     sorted_times = sorted(recipe.keys())
-    
-    # Find the highest time step <= k
-    setpoint = recipe[sorted_times[-1]]  # Default to last value
+
+    # MATLAB fctrl_indpensim.m loops in ascending order and picks the first
+    # breakpoint where k <= Recipe(step).
+    setpoint = recipe[sorted_times[-1]]  # fallback: k is after the last entry
     for t in sorted_times:
         if k <= t:
             setpoint = recipe[t]
             break
-    
+
     return setpoint
 
 
