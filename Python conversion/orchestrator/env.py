@@ -135,9 +135,10 @@ class FermentationEnv:
                     pH_setpoint=pH_sp,
                     feed_overrides=feed_ovr,
                 )
-            except RuntimeError as exc:
+            except (ValueError, RuntimeError) as exc:
                 # ODE solver failed (e.g. extreme concentrations at low volume,
-                # diffrax max_steps exceeded). Stop advancing and mark done.
+                # or diffrax max_steps exceeded — JAX wraps that in ValueError
+                # via its callback mechanism). Stop advancing and mark done.
                 logger.warning(
                     "Solver failure at step %d — ending batch early: %s",
                     self._stepper.k,

@@ -198,11 +198,12 @@ class TestSolverFailurePath:
         assert done is True
         assert fresh_env.done is True
 
-    def test_solver_value_error_propagates(self, fresh_env):
-        """ValueError from step_simulation propagates (not swallowed) — programming errors must be visible."""
+    def test_solver_value_error_sets_done(self, fresh_env):
+        """ValueError from step_simulation (JAX wraps solver failures in ValueError) → done=True."""
         with patch("orchestrator.env.step_simulation", side_effect=ValueError("negative volume")):
-            with pytest.raises(ValueError, match="negative volume"):
-                fresh_env.step()
+            obs, reward, done, info = fresh_env.step()
+        assert done is True
+        assert fresh_env.done is True
 
     def test_done_env_returns_without_advancing(self, fresh_env):
         """After done=True, further step() calls return without advancing time."""
