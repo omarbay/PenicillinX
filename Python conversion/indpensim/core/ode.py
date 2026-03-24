@@ -22,9 +22,7 @@ Reference: indpensim_ode.m lines 1-579
 from __future__ import annotations
 
 import jax.numpy as jnp
-import jax
 from jaxtyping import Array, Float
-import equinox as eqx
 
 from indpensim.core.types import SimulationState, ControlInputs
 from indpensim.core.parameters import ModelParameters
@@ -54,6 +52,10 @@ from indpensim.constants import (
     KW_WATER,
     PH_UNDERFLOW_MIN,
     VISCOSITY_SCALING,
+    EVAP_RATE_EXP,
+    AERATION_FLOW_EXP,
+    MIN_PER_HR,
+    O2_UNIT_CONV,
 )
 
 
@@ -244,10 +246,8 @@ def compute_derivatives(
     F_discharge = inputs.Fremoved
     
     # Handle viscosity source
-    if viscosity_flag == 0:
-        viscosity = viscosity  # Use simulated
-    else:
-        viscosity = inputs.viscosity  # Use input
+    if viscosity_flag != 0:
+        viscosity = inputs.viscosity  # Use input; otherwise keep simulated value
     
     # Apply disturbances
     if dist_flag == 1:
@@ -303,6 +303,10 @@ def compute_derivatives(
     DO_2_inhib_X = INHIBITION_TANH_SCALE * (1.0 - jnp.tanh(A_inhib * (X_crit_DO2 * DOstar_tp - DO2)))
     DO_2_inhib_P = INHIBITION_TANH_SCALE * (1.0 - jnp.tanh(A_inhib * (P_crit_DO2 * DOstar_tp - DO2)))
 
+    # Hydrolysis rate — used by inhib_flag 1 and 2 (pH_H clamped at top; use utility)
+    pH_val = pH_H_to_pH(pH_H)
+    k4 = jnp.exp(B_1 + B_2 * pH_val + B_3 * T + B_4 * pH_val**2 + B_5 * T**2)
+
     if inhib_flag == 0:
         pH_inhib = 1.0
         NH3_inhib = 1.0
@@ -323,8 +327,6 @@ def compute_derivatives(
         PAA_inhib_P = 1.0
 
         # Hydrolysis rate from pH and T (pH_H clamped at top; use utility)
-        pH_val = pH_H_to_pH(pH_H)
-        k4 = jnp.exp(B_1 + B_2 * pH_val + B_3 * T + B_4 * pH_val**2 + B_5 * T**2)
         mu_h_used = k4
     else:  # inhib_flag == 2 (full inhibition)
         # pH inhibition
@@ -343,9 +345,7 @@ def compute_derivatives(
         PAA_inhib_X = INHIBITION_TANH_SCALE * (1.0 + jnp.tanh(X_crit_PAA - PAA))
         PAA_inhib_P = INHIBITION_TANH_SCALE * (1.0 + jnp.tanh(-P_crit_PAA + PAA))
 
-        # Hydrolysis rate (pH_H clamped at top; use utility)
-        pH_val = pH_H_to_pH(pH_H)
-        k4 = jnp.exp(B_1 + B_2 * pH_val + B_3 * T + B_4 * pH_val**2 + B_5 * T**2)
+        # Hydrolysis rate
         mu_h_used = k4
     
     # =========================================================================
@@ -441,7 +441,7 @@ def compute_derivatives(
     # =========================================================================
     
     # Evaporation rate
-    F_evp = V * alpha_evp * (jnp.exp(2.5 * (T - T0) / (Tv - T0)) - 1.0)
+    F_evp = V * alpha_evp * (jnp.exp(EVAP_RATE_EXP * (T - T0) / (Tv - T0)) - 1.0)
     
     # Feed density
     pho_feed = c_s / 1000.0 * pho_g + (1.0 - c_s / 1000.0) * pho_w
@@ -489,7 +489,7 @@ def compute_derivatives(
     N_rot = RPM / 60.0
     D_imp = 2.0 * r_imp
     unaerated_power = n_imp * Po * pho_b * N_rot**3 * D_imp**5
-    P_g = POWER_LAW_COEFF * ((unaerated_power**2 * N_rot * D_imp**3) / (Fg**0.56 + 1e-10))**POWER_LAW_EXP
+    P_g = POWER_LAW_COEFF * ((unaerated_power**2 * N_rot * D_imp**3) / (Fg**AERATION_FLOW_EXP + 1e-10))**POWER_LAW_EXP
     P_n = P_g / (unaerated_power + 1e-10)
     variable_power = n_imp * Po * pho_b * N_rot**3 * D_imp**5 * P_n / 1000.0
     
@@ -539,12 +539,12 @@ def compute_derivatives(
     # =========================================================================
     
     Vg = epsilon * V_m
-    Qfg_in = 60.0 * Fg * 1000.0 * O2_MW / MOLAR_VOLUME_STP
+    Qfg_in = MIN_PER_HR * Fg * 1000.0 * O2_MW / MOLAR_VOLUME_STP
     # Clamp denominator: N2 fraction can't realistically drop below ~1% (guards NaN)
     offgas_denom = jnp.maximum(1.0 - O2 - CO2outgas / 100.0, OFFGAS_MIN_FRACTION)
-    Qfg_out = 60.0 * Fg * (N2_in / offgas_denom) * 1000.0 * O2_MW / MOLAR_VOLUME_STP
+    Qfg_out = MIN_PER_HR * Fg * (N2_in / offgas_denom) * 1000.0 * O2_MW / MOLAR_VOLUME_STP
 
-    dO2_dt = (Qfg_in * O_2_in - Qfg_out * O2 - 0.001 * OTR * V_m * 60.0) / (Vg * AIR_MW * 1000.0 / MOLAR_VOLUME_STP)
+    dO2_dt = (Qfg_in * O_2_in - Qfg_out * O2 - O2_UNIT_CONV * OTR * V_m * MIN_PER_HR) / (Vg * AIR_MW * 1000.0 / MOLAR_VOLUME_STP)
     
     # =========================================================================
     # pH dynamics (lines 477-504)
@@ -631,9 +631,9 @@ def compute_derivatives(
     CER = total_X_CO2 * q_co2 * V
     
     dCO2outgas_dt = (
-        (60.0 * Fg * CO2_MW * 1000.0 / MOLAR_VOLUME_STP) * C_CO2_in +
+        (MIN_PER_HR * Fg * CO2_MW * 1000.0 / MOLAR_VOLUME_STP) * C_CO2_in +
         CER -
-        (60.0 * Fg * CO2_MW * 1000.0 / MOLAR_VOLUME_STP) * CO2outgas
+        (MIN_PER_HR * Fg * CO2_MW * 1000.0 / MOLAR_VOLUME_STP) * CO2outgas
     ) / (Vg * AIR_MW * 1000.0 / MOLAR_VOLUME_STP)
     
     # Dissolved CO2

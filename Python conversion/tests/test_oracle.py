@@ -67,15 +67,16 @@ class TestOracle:
         )
         
         # 3. Construct Parameters
-        # par_mat is a list/array of 105 floats.
-        # We need to map them to ModelParameters fields in order.
-        # ModelParameters fields are defined in order matching par(1)..par(105).
-        # We can use reflection to populate.
+        # par_mat is a list/array of 105 floats matching MATLAB par(1)..par(105).
+        # par(42) = g (gravity) was removed from ModelParameters (covered by GRAVITY constant).
+        # Skip index 41 so all subsequent fields stay aligned.
         param_fields = list(ModelParameters.__dataclass_fields__.keys())
+        par_list = list(par_mat)
+        par_list_no_g = par_list[:41] + par_list[42:]  # drop par(42) = g
         param_dict = {}
         for i, field in enumerate(param_fields):
-            param_dict[field] = float(par_mat[i])
-            
+            param_dict[field] = float(par_list_no_g[i])
+
         params = ModelParameters(**param_dict)
         
         # 4. Construct Control Flags
@@ -173,9 +174,8 @@ class TestOracle:
         check_channel("X", result_batch.X.y, X_mat['X']['y'])
         check_channel("V", result_batch.V.y, X_mat['V']['y'])
         check_channel("DO2", result_batch.DO2.y, X_mat['DO2']['y'])
-        # pH: Python stores H+ concentration, MATLAB converts to pH scale (indpensim.m line 382)
-        py_pH = -np.log10(np.maximum(np.array(result_batch.pH.y), 1e-14))
-        check_channel("pH", py_pH, X_mat['pH']['y'])
+        # pH: channel now stores pH values directly (C8 fix applied log10 conversion at assembly)
+        check_channel("pH", result_batch.pH.y, X_mat['pH']['y'])
         check_channel("T", result_batch.T.y, X_mat['T']['y'])
         
         # Gas

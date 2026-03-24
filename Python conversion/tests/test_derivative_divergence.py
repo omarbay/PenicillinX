@@ -24,9 +24,14 @@ def load_oracle_data():
     par_mat = oracle['par'].flatten()
     
     param_fields = list(ModelParameters.__dataclass_fields__.keys())
+    # MATLAB oracle has 105 entries; par(42) = g (gravity) was removed from
+    # ModelParameters in favour of constants.GRAVITY.  Skip index 41 (0-based)
+    # so that par(43)..par(105) map to the correct Python fields.
+    par_list = list(par_mat)
+    par_list_no_g = par_list[:41] + par_list[42:]  # drop par(42)
     param_dict = {}
     for i, field in enumerate(param_fields):
-        param_dict[field] = float(par_mat[i])
+        param_dict[field] = float(par_list_no_g[i])
     params = ModelParameters(**param_dict)
     
     return X_mat, params

@@ -58,7 +58,7 @@ class TestParameters:
         params = create_default_parameters()
         arr = params.to_array()
         
-        assert len(arr) == 105
+        assert len(arr) == 104
         assert arr[0] == params.mu_p
         assert arr[1] == params.mux_max
 
@@ -700,7 +700,7 @@ class TestParameterVariation:
         from indpensim.core.parameters import create_parameters_with_variation
 
         p, *_ = create_parameters_with_variation(jr.PRNGKey(42), 0.41, 0.041)
-        assert len(p.to_array()) == 105
+        assert len(p.to_array()) == 104
 
     def test_variation_within_bounds(self):
         from indpensim.core.parameters import (
@@ -743,35 +743,158 @@ class TestPhysicsInvariants:
         state2 = SimulationState.from_array(arr)
         assert bool(jnp.allclose(state.to_array(), state2.to_array()))
 
-    def test_state_order_round_trip_mapping(self):
-        from indpensim.core.types import InitialConditions, SimulationState, _STATE_ORDER
+    def test_state_fields_round_trip_by_name(self):
+        """T3: every named field survives from_array(to_array(state)) unchanged."""
+        from indpensim.core.types import InitialConditions, SimulationState, _STATE_FIELDS
 
         state = SimulationState.from_initial_conditions(InitialConditions())
         arr = state.to_array()
-
-        for idx, field in enumerate(_STATE_ORDER[:15]):
-            assert float(arr[idx]) == pytest.approx(float(getattr(state, field)))
-
-        assert bool(jnp.allclose(arr[15:25], state.n))
-
-        for idx, field in enumerate(_STATE_ORDER[15:], start=25):
-            assert float(arr[idx]) == pytest.approx(float(getattr(state, field)))
-
         restored = SimulationState.from_array(arr)
-        assert bool(jnp.allclose(restored.to_array(), arr))
+
+        idx = 0
+        for entry in _STATE_FIELDS:
+            if isinstance(entry, tuple):
+                name, size = entry
+                assert bool(jnp.allclose(arr[idx : idx + size], getattr(state, name))), \
+                    f"Array mismatch for field '{name}' at indices [{idx}:{idx+size}]"
+                assert bool(jnp.allclose(getattr(restored, name), getattr(state, name))), \
+                    f"Round-trip mismatch for array field '{name}'"
+                idx += size
+            else:
+                assert float(arr[idx]) == pytest.approx(float(getattr(state, entry))), \
+                    f"Array mismatch for field '{entry}' at index {idx}"
+                assert float(getattr(restored, entry)) == pytest.approx(float(getattr(state, entry))), \
+                    f"Round-trip mismatch for field '{entry}'"
+                idx += 1
 
     def test_states_in_physical_range(self):
         from indpensim.api import simulate_batch
 
         result = simulate_batch(batch_length=50.0, seed=42)
-        # pH stored as H+ concentration; convert back for range check
-        pH_vals = -jnp.log10(jnp.maximum(result.data.pH.y, 1e-14))
+        pH_vals = result.data.pH.y
         assert bool((pH_vals >= 4.0).all() and (pH_vals <= 9.0).all()), \
             "pH out of [4, 9]"
         assert bool((result.data.T.y >= 290.0).all() and (result.data.T.y <= 312.0).all()), \
             "T out of [290, 312] K"
         assert bool((result.data.V.y > 0.0).all()), "Volume went non-positive"
         assert bool((result.data.X.y >= 0.0).all()), "Biomass went negative"
+
+
+class TestPHChannel:
+    """T1: pH channel contains actual pH values (not H+ concentration) after C8 fix."""
+
+    def test_ph_in_valid_range(self):
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=10.0, seed=42)
+        ph_vals = result.data.pH.y
+        assert float(ph_vals.min()) > 0, "pH values must be positive"
+        assert float(ph_vals.max()) < 14, "pH values must be below 14"
+
+    def test_ph_not_h_plus(self):
+        """pH values should be in [2, 12], not H+ concentration (~1e-6 to 1e-8)."""
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=10.0, seed=42)
+        ph_vals = result.data.pH.y
+        assert float(ph_vals.mean()) > 2.0, \
+            "Mean pH suspiciously low — may be storing H+ instead of pH"
+        assert float(ph_vals.mean()) < 12.0
+
+
+class TestComputeOurCer:
+    """T6: compute_our_cer edge cases including denominator guard."""
+
+    def test_normal_values(self):
+        from indpensim.simulation import compute_our_cer
+
+        OUR, CER = compute_our_cer(100.0, 0.20, 1.0)
+        assert float(OUR) > 0
+        assert float(CER) > 0
+
+    def test_denominator_guard_high_o2(self):
+        """P2: denominator guard prevents negative OUR when O2 near 1."""
+        from indpensim.simulation import compute_our_cer
+        import jax.numpy as jnp
+
+        OUR, CER = compute_our_cer(100.0, 0.98, 1.0)
+        # Without guard, denominator becomes ~0.01 - 0.98 = −0.97 → huge negative OUR
+        assert not bool(jnp.isnan(OUR)), "OUR should not be NaN at high O2"
+
+    def test_denominator_guard_high_co2(self):
+        """P2: denominator guard prevents divide-by-zero when CO2outgas near 100."""
+        from indpensim.simulation import compute_our_cer
+        import jax.numpy as jnp
+
+        OUR, CER = compute_our_cer(100.0, 0.18, 80.0)
+        assert not bool(jnp.isnan(OUR)), "OUR should not be NaN at high CO2"
+        assert not bool(jnp.isnan(CER)), "CER should not be NaN at high CO2"
+
+    def test_zero_flow_returns_zero(self):
+        from indpensim.simulation import compute_our_cer
+
+        OUR, CER = compute_our_cer(0.0, 0.20, 1.0)
+        assert float(OUR) == 0.0
+        assert float(CER) == 0.0
+
+
+class TestParameterValidationExtended:
+    """T7: Extended parameter validation bounds from C10."""
+
+    def test_yield_coefficient_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(Y_sX=-1.0)
+        with pytest.raises(ValueError, match="Y_sX"):
+            ModelParameters.validate(params)
+
+    def test_yield_o2_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(Y_O2_X=-1.0)
+        with pytest.raises(ValueError, match="Y_O2_X"):
+            ModelParameters.validate(params)
+
+    def test_epsilon_out_of_range_raises(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(epsilon=1.5)
+        with pytest.raises(ValueError, match="epsilon"):
+            ModelParameters.validate(params)
+
+    def test_epsilon_zero_raises(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(epsilon=0.0)
+        with pytest.raises(ValueError, match="epsilon"):
+            ModelParameters.validate(params)
+
+    def test_alpha_kla_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(alpha_kla=-5.0)
+        with pytest.raises(ValueError, match="alpha_kla"):
+            ModelParameters.validate(params)
+
+    def test_morphological_rate_zero_raises(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(mu_diff=0.0)
+        with pytest.raises(ValueError, match="mu_diff"):
+            ModelParameters.validate(params)
+
+    def test_maintenance_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters
+
+        params = ModelParameters(m_s=-0.1)
+        with pytest.raises(ValueError, match="m_s"):
+            ModelParameters.validate(params)
+
+    def test_default_parameters_pass_extended_validation(self):
+        from indpensim.core.parameters import create_default_parameters, ModelParameters
+
+        params = create_default_parameters()
+        ModelParameters.validate(params)  # Must not raise
 
 
 if __name__ == "__main__":

@@ -95,7 +95,7 @@ class ModelParameters(eqx.Module):
     r_imp: float = 0.85           # par(39) Impeller radius [m]
     Po: float = 5.0               # par(40) Power number [-]
     epsilon: float = 0.1          # par(41) Gas holdup fraction [-]
-    g: float = 9.81               # par(42) Gravitational acceleration [m/s²]
+    # par(42) g = 9.81 m/s² — covered by GRAVITY in constants.py; not batch-variable
     R: float = 8.314              # par(43) Gas constant [J/(mol·K)]
     
     # DO2 inhibition thresholds
@@ -212,7 +212,7 @@ class ModelParameters(eqx.Module):
             self.Y_O2_X, self.Y_O2_P, self.m_O2_X, self.alpha_kla,
             self.a, self.b, self.c, self.d, self.Henrys_c,
             float(self.n_imp), self.r, self.r_imp, self.Po, self.epsilon,
-            self.g, self.R, self.X_crit_DO2, self.P_crit_DO2, self.A_inhib,
+            self.R, self.X_crit_DO2, self.P_crit_DO2, self.A_inhib,
             self.Tf, self.Tw, self.Tcin, self.Th, self.Tair,
             self.C_ps, self.C_pw, self.delta_H_evap, self.U_jacket, self.A_c,
             self.Eg, self.Ed, self.k_g, self.k_d, self.Y_QX,
@@ -273,10 +273,38 @@ def _validate_parameter_bounds(params: ModelParameters) -> None:
         raise ValueError(f"n_imp (impeller count) must be > 0, got {params.n_imp}")
 
     # Saturation constants must be positive
-    for attr in ("K_b", "K_diff", "K_e", "K_v"):
+    for attr in ("K_b", "K_diff", "K_e", "K_v", "K_diff_L"):
         val = float(getattr(params, attr))
         if val <= 0:
             raise ValueError(f"Saturation constant '{attr}' must be > 0, got {val}")
+
+    # Yield coefficients must be positive
+    for attr in ("Y_sX", "Y_sP", "Y_O2_X", "Y_O2_P", "Y_NX", "Y_NP", "Y_PAA_P", "Y_PAA_X", "Y_QX"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Yield coefficient '{attr}' must be > 0, got {val}")
+
+    # Maintenance rates must be non-negative
+    for attr in ("m_s", "m_O2_X", "m_N", "m_PAA", "m_ph"):
+        val = float(getattr(params, attr))
+        if val < 0:
+            raise ValueError(f"Maintenance rate '{attr}' must be >= 0, got {val}")
+
+    # Positive-rate morphological parameters
+    for attr in ("mu_v", "mu_a", "mu_diff", "ratio_mu_e_mu_b", "alpha_kla"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Rate parameter '{attr}' must be > 0, got {val}")
+
+    # Gas holdup fraction must be in (0, 1)
+    if not (0.0 < params.epsilon < 1.0):
+        raise ValueError(f"epsilon (gas holdup) must be in (0, 1), got {params.epsilon}")
+
+    # Physical geometry must be positive
+    for attr in ("r", "r_imp", "alpha_kla", "Henrys_c"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Physical parameter '{attr}' must be > 0, got {val}")
 
 
 def create_default_parameters() -> ModelParameters:

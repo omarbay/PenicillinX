@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import math
 import secrets
-from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Literal, Optional, Dict, Any, List
 import jax
@@ -77,10 +76,10 @@ import numpy as np
 from indpensim.simulation import (
     indpensim,
     compute_batch_statistics,
-    _prepare_scan_inputs,
-    _run_scan,
-    _run_scan_batched,
-    _assemble_batch_data,
+    prepare_scan_inputs,
+    run_scan,
+    run_scan_batched,
+    assemble_batch_data,
 )
 
 
@@ -118,34 +117,22 @@ class SimulationConfig:
     ode_atol: float = ODE_ATOL
 
 
-class ControlStrategy(ABC):
-    """Abstraction for mapping high-level control mode to legacy flags."""
-
-    @abstractmethod
-    def to_flags(self) -> tuple[int, int]:
-        """Return (SBC, PRBS) control flags."""
-
-
-class RecipeControlStrategy(ControlStrategy):
-    """Sequential Batch Control mode (recipe-driven autopilot)."""
-
-    def to_flags(self) -> tuple[int, int]:
-        return 0, 0
+# Maps control_strategy name → (SBC flag, PRBS flag)
+_CONTROL_STRATEGIES: dict[str, tuple[int, int]] = {
+    "recipe":   (0, 0),  # Sequential Batch Control (recipe-driven autopilot)
+    "operator": (1, 1),  # Operator mode with PRBS perturbations
+}
 
 
-class OperatorControlStrategy(ControlStrategy):
-    """Operator mode with PRBS perturbations."""
-
-    def to_flags(self) -> tuple[int, int]:
-        return 1, 1
-
-
-def _resolve_control_strategy(name: str) -> ControlStrategy:
-    if name == "recipe":
-        return RecipeControlStrategy()
-    if name == "operator":
-        return OperatorControlStrategy()
-    raise ValueError(f"Unsupported control_strategy '{name}'. Expected 'recipe' or 'operator'.")
+def _resolve_control_strategy(name: str) -> tuple[int, int]:
+    """Return (SBC, PRBS) flags for the named control strategy."""
+    try:
+        return _CONTROL_STRATEGIES[name]
+    except KeyError:
+        raise ValueError(
+            f"Unsupported control_strategy '{name}'. "
+            f"Expected one of {list(_CONTROL_STRATEGIES)}."
+        )
 
 
 @dataclass
@@ -295,8 +282,7 @@ def simulate_batch(
         ode_atol=ode_atol,
     )
 
-    strategy = _resolve_control_strategy(control_strategy)
-    sbc_flag, prbs_flag = strategy.to_flags()
+    sbc_flag, prbs_flag = _resolve_control_strategy(control_strategy)
     
     # Create initial conditions
     if custom_initial_conditions is not None:
@@ -409,8 +395,7 @@ def simulate_multiple_batches(
     import time
 
     # Shared control flags (same for all batches)
-    strategy = _resolve_control_strategy(control_strategy)
-    sbc_flag, prbs_flag = strategy.to_flags()
+    sbc_flag, prbs_flag = _resolve_control_strategy(control_strategy)
 
     ctrl_flags = ControlFlags(
         SBC=sbc_flag,
@@ -454,7 +439,7 @@ def simulate_multiple_batches(
         else:
             dist = create_zero_disturbances(batch_length, sampling_time)
 
-        carry, xs, t_ends, _, h_ode = _prepare_scan_inputs(
+        carry, xs, t_ends, _, h_ode = prepare_scan_inputs(
             x0, sampling_time, batch_length, params, ctrl_flags, dist,
         )
 
@@ -497,7 +482,7 @@ def simulate_multiple_batches(
     # ---- Run vmapped scan ----
     logger.info("Running %d batches with vmap...", n_batches)
     t0 = time.perf_counter()
-    _, outputs_batched = _run_scan_batched(
+    _, outputs_batched = run_scan_batched(
         carry_batched, xs_batched, params_batched,
         jnp.array(sampling_time), jnp.array(h_ode),
         jnp.array(pH_setpoint), jnp.array(T_setpoint),
@@ -513,7 +498,7 @@ def simulate_multiple_batches(
     # ---- Slice outputs and assemble per-batch results ----
     results = []
     for i in range(n_batches):
-        batch_data = _assemble_batch_data(
+        batch_data = assemble_batch_data(
             outputs_batched[i], t_ends, N, sampling_time, ctrl_flags,
         )
         stats = compute_batch_statistics(batch_data, sampling_time)
@@ -648,8 +633,7 @@ def create_stepper(
         ode_atol=config.ode_atol,
     )
 
-    strategy = _resolve_control_strategy(config.control_strategy)
-    sbc_flag, prbs_flag = strategy.to_flags()
+    sbc_flag, prbs_flag = _resolve_control_strategy(config.control_strategy)
 
     # Initial conditions (same as simulate_batch lines 221-226)
     key, subkey = jr.split(key)

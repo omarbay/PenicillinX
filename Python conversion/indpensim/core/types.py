@@ -68,13 +68,14 @@ class StateIndex(IntEnum):
 
 
 # Canonical field ordering for to_array() / from_array().
-# This is the single source of truth; the two methods derive from it.
-# Any reordering of state variables requires only editing this tuple.
-_STATE_ORDER = (
+# Each entry is either a scalar field name (str) or a (field_name, size) tuple
+# for array-valued fields.  to_array() and from_array() are both derived from
+# this sequence, so reordering state variables only requires editing this tuple.
+_STATE_FIELDS: tuple = (
     "S", "DO2", "O2", "P", "V", "Wt",
     "pH_H", "T", "Q", "viscosity", "culture_age",
     "a0", "a1", "a3", "a4",
-    # "n" is a 10-element sub-array at indices 15-24
+    ("n", 10),  # vacuole densities: 10-element sub-array at indices 15-24
     "nm", "phi0",
     "CO2outgas", "CO2_d", "PAA", "NH3",
     "mu_P_calc", "mu_X_calc",
@@ -303,37 +304,34 @@ class SimulationState(eqx.Module):
     def to_array(self) -> Float[Array, "33"]:
         """Convert state to flat array for ODE solver.
 
-        Order matches MATLAB Y(1:33).
+        Order is determined by _STATE_FIELDS. Matches MATLAB Y(1:33).
         """
-        return jnp.concatenate([
-            jnp.array([
-                self.S, self.DO2, self.O2, self.P, self.V, self.Wt,
-                self.pH_H, self.T, self.Q, self.viscosity, self.culture_age,
-                self.a0, self.a1, self.a3, self.a4,
-            ]),
-            self.n,  # indices 15-24
-            jnp.array([
-                self.nm, self.phi0,
-                self.CO2outgas, self.CO2_d, self.PAA, self.NH3,
-                self.mu_P_calc, self.mu_X_calc,
-            ]),
-        ])
-    
+        parts = []
+        for entry in _STATE_FIELDS:
+            if isinstance(entry, tuple):
+                name, _ = entry
+                parts.append(getattr(self, name))
+            else:
+                parts.append(jnp.array([getattr(self, entry)]))
+        return jnp.concatenate(parts)
+
     @classmethod
     def from_array(cls, y: Float[Array, "33"]) -> "SimulationState":
         """Create state from flat array.
-        
-        Inverse of to_array().
+
+        Inverse of to_array(). Order is determined by _STATE_FIELDS.
         """
-        return cls(
-            S=y[0], DO2=y[1], O2=y[2], P=y[3], V=y[4], Wt=y[5],
-            pH_H=y[6], T=y[7], Q=y[8], viscosity=y[9], culture_age=y[10],
-            a0=y[11], a1=y[12], a3=y[13], a4=y[14],
-            n=y[15:25],
-            nm=y[25], phi0=y[26],
-            CO2outgas=y[27], CO2_d=y[28], PAA=y[29], NH3=y[30],
-            mu_P_calc=y[31], mu_X_calc=y[32],
-        )
+        kwargs = {}
+        idx = 0
+        for entry in _STATE_FIELDS:
+            if isinstance(entry, tuple):
+                name, size = entry
+                kwargs[name] = y[idx : idx + size]
+                idx += size
+            else:
+                kwargs[entry] = y[idx]
+                idx += 1
+        return cls(**kwargs)
     
     @property
     def pH(self) -> Float[Array, ""]:

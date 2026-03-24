@@ -46,7 +46,6 @@ def _clamp_state(y: Float[Array, "33"]) -> Float[Array, "33"]:
         State array with floor applied.
     """
     # General floor: any state <= 0 is clamped to STATE_CLAMP_MIN.
-    any_negative = jnp.any(y <= 0.0)
     y_clamped = jnp.where(y <= 0.0, STATE_CLAMP_MIN, y)
 
     # DO2 hard-clamp (index 1): if DO2 < 2 mg/L, set to 1 mg/L.
@@ -163,120 +162,5 @@ def solve_step(
 
     # Extract final state and apply clamping
     y_final = solution.ys[-1]
-    y_clamped = _clamp_state(y_final)
-    return SimulationState.from_array(y_clamped)
-
-
-def solve_step_euler(
-    state: SimulationState,
-    params: ModelParameters,
-    inputs: ControlInputs,
-    t_start: float,
-    t_end: float,
-    h_ode: float,
-    inhib_flag: int = 2,
-    dist_flag: int = 1,
-    viscosity_flag: int = 0,
-    disturbances: Tuple[float, ...] = (0.0,) * 8,
-    n_sub_steps: int = 20,
-) -> SimulationState:
-    """Simple Euler integration (for testing/debugging).
-
-    Uses fixed-step forward Euler method via jax.lax.scan for JIT compatibility.
-
-    Returns:
-        State at t_end.
-    """
-    def scan_fn(carry, _):
-        t, y = carry
-        state_curr = SimulationState.from_array(y)
-        dy = compute_derivatives(
-            t=t,
-            state=state_curr,
-            params=params,
-            inputs=inputs,
-            inhib_flag=inhib_flag,
-            dist_flag=dist_flag,
-            viscosity_flag=viscosity_flag,
-            distMuP=disturbances[0],
-            distMuX=disturbances[1],
-            distcs=disturbances[2],
-            distcoil=disturbances[3],
-            distabc=disturbances[4],
-            distPAA=disturbances[5],
-            distTcin=disturbances[6],
-            distO_2in=disturbances[7],
-            h_ode=h_ode,
-        )
-        y_next = y + h_ode * dy.to_array()
-        return (t + h_ode, y_next), None
-
-    (_, y_final), _ = jax.lax.scan(scan_fn, (t_start, state.to_array()), length=n_sub_steps)
-
-    y_clamped = _clamp_state(y_final)
-    return SimulationState.from_array(y_clamped)
-
-
-def solve_step_rk4(
-    state: SimulationState,
-    params: ModelParameters,
-    inputs: ControlInputs,
-    t_start: float,
-    t_end: float,
-    h_ode: float,
-    inhib_flag: int = 2,
-    dist_flag: int = 1,
-    viscosity_flag: int = 0,
-    disturbances: Tuple[float, ...] = (0.0,) * 8,
-    n_sub_steps: int = 20,
-) -> SimulationState:
-    """4th-order Runge-Kutta integration.
-
-    More accurate than Euler, still simple.
-
-    Returns:
-        State at t_end.
-    """
-    def compute_dy(t, y):
-        state_curr = SimulationState.from_array(y)
-        dy = compute_derivatives(
-            t=t,
-            state=state_curr,
-            params=params,
-            inputs=inputs,
-            inhib_flag=inhib_flag,
-            dist_flag=dist_flag,
-            viscosity_flag=viscosity_flag,
-            distMuP=disturbances[0],
-            distMuX=disturbances[1],
-            distcs=disturbances[2],
-            distcoil=disturbances[3],
-            distabc=disturbances[4],
-            distPAA=disturbances[5],
-            distTcin=disturbances[6],
-            distO_2in=disturbances[7],
-            h_ode=h_ode,
-        )
-        return dy.to_array()
-
-    y0 = state.to_array()
-
-    def scan_fn(carry, _):
-        t, y = carry
-
-        k1 = h_ode * compute_dy(t, y)
-        k2 = h_ode * compute_dy(t + h_ode / 2, y + k1 / 2)
-        k3 = h_ode * compute_dy(t + h_ode / 2, y + k2 / 2)
-        k4 = h_ode * compute_dy(t + h_ode, y + k3)
-
-        y_next = y + (k1 + 2 * k2 + 2 * k3 + k4) / 6.0
-        t_next = t + h_ode
-
-        return (t_next, y_next), None
-
-    # Use scan for JIT compatibility
-    # n_sub_steps must be static (passed as int, not tracer)
-    (_, y_final), _ = jax.lax.scan(scan_fn, (t_start, y0), length=n_sub_steps)
-
     y_clamped = _clamp_state(y_final)
     return SimulationState.from_array(y_clamped)

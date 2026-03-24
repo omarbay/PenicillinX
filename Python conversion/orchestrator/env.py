@@ -11,9 +11,12 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 from typing import Dict, Optional, Tuple
 
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 from indpensim.api import (
     SimulationConfig,
@@ -132,9 +135,15 @@ class FermentationEnv:
                     pH_setpoint=pH_sp,
                     feed_overrides=feed_ovr,
                 )
-            except (ValueError, RuntimeError):
-                # ODE solver failed (e.g. extreme concentrations at low volume).
-                # Stop advancing and mark batch as done.
+            except RuntimeError as exc:
+                # ODE solver failed (e.g. extreme concentrations at low volume,
+                # diffrax max_steps exceeded). Stop advancing and mark done.
+                logger.warning(
+                    "Solver failure at step %d — ending batch early: %s",
+                    self._stepper.k,
+                    exc,
+                    exc_info=True,
+                )
                 self._stepper.done = True
                 break
 

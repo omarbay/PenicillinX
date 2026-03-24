@@ -283,3 +283,25 @@ PID_TI_MIN_THRESHOLD: float = 1e-7
 
 # Derivative time below this threshold disables the derivative term.
 PID_TD_MIN_THRESHOLD: float = 0.001
+
+# ---------------------------------------------------------------------------
+# ODE physical unit conversion constants
+# (MATLAB: indpensim_ode.m)
+# ---------------------------------------------------------------------------
+
+# Exponent in the evaporation rate formula: exp(EVAP_RATE_EXP * (T - T0) / (Tv - T0)).
+# MATLAB indpensim_ode.m line ~444.
+EVAP_RATE_EXP: float = 2.5
+
+# Exponent on gas-flow term in the Rushton aeration power correlation.
+# MATLAB indpensim_ode.m line ~492: Fg^0.56.
+AERATION_FLOW_EXP: float = 0.56
+
+# Minutes per hour: converts [L/min] <-> [L/h] in OTR / off-gas flow expressions.
+# MATLAB indpensim_ode.m lines ~542, 544, 547, 634.
+MIN_PER_HR: float = 60.0
+
+# Unit conversion in dissolved-O2 ODE: OTR [mg/(L·min)] x volume [m³] -> [mg/min].
+# Factor 0.001 converts [mg/L·m³] to consistent SI units in the gas-phase balance.
+# MATLAB indpensim_ode.m line ~547.
+O2_UNIT_CONV: float = 0.001
