@@ -944,10 +944,8 @@ def step_simulation(
     # Override mux_max in params
     params_step = eqx.tree_at(lambda p: p.mux_max, params, mux_max)
 
-    # ODE step (JIT-compiled).  dopri5 is the default; fall back to the
-    # implicit Kvaerno5 solver if dopri5 exhausts its step budget (e.g. at
-    # low reactor volumes during aggressive discharge where the ODE stiffens).
-    _ode_kwargs = dict(
+    # ODE step (JIT-compiled).
+    new_state = _solve_step_jitted(
         state=state,
         params=params_step,
         inputs=final_inputs,
@@ -958,14 +956,10 @@ def step_simulation(
         dist_flag=ctrl_flags.Dis,
         viscosity_flag=ctrl_flags.Vis,
         disturbances=dist_tuple,
+        solver_type="dopri5",
         ode_rtol=stepper.config.ode_rtol,
         ode_atol=stepper.config.ode_atol,
     )
-    try:
-        new_state = _solve_step_jitted(**_ode_kwargs, solver_type="dopri5")
-    except (ValueError, RuntimeError):
-        # Explicit solver hit max_steps — retry with implicit stiff solver.
-        new_state = _solve_step_jitted(**_ode_kwargs, solver_type="kvaerno5")
 
     # Update PID history
     new_pH_H = float(new_state.pH_H)

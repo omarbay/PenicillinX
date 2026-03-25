@@ -27,6 +27,7 @@ from indpensim.constants import (
     DO2_CLAMP_VALUE,
     ODE_RTOL,
     ODE_ATOL,
+    ODE_DTMIN_FACTOR,
     ADAPTIVE_SOLVER_MAX_STEPS,
     EULER_SOLVER_MAX_STEPS,
 )
@@ -143,7 +144,7 @@ def solve_step(
         stepsize_controller = diffrax.PIDController(
             rtol=ode_rtol,
             atol=ode_atol,
-            dtmin=h_ode / 100.0,
+            dtmin=h_ode / ODE_DTMIN_FACTOR,
             dtmax=h_ode,
         )
 

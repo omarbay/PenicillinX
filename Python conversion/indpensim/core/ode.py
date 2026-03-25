@@ -51,6 +51,7 @@ from indpensim.constants import (
     HENRYS_CO2_C,
     KW_WATER,
     PH_UNDERFLOW_MIN,
+    PH_H_FLOOR,
     VISCOSITY_SCALING,
     EVAP_RATE_EXP,
     AERATION_FLOW_EXP,
@@ -104,7 +105,10 @@ def compute_derivatives(
     V = state.V                   # Volume [L]
     Wt = state.Wt                 # Weight [kg]
     pH_H = state.pH_H             # H+ concentration [mol/L]
-    pH_H = jnp.maximum(pH_H, PH_UNDERFLOW_MIN)  # Clamp once; avoids log10(0) everywhere
+    # Two-sided clamp: PH_H_FLOOR prevents the basic-branch Kw/pH_H² term from
+    # becoming positively unstable (occurs when pH drifts above ~8, e.g. during
+    # aggressive drainage).  PH_UNDERFLOW_MIN guards sqrt_arg against log10(0).
+    pH_H = jnp.maximum(pH_H, PH_H_FLOOR)
     T = state.T                   # Temperature [K]
     Q = state.Q                   # Heat [kJ]
     viscosity = state.viscosity   # Viscosity [cP]

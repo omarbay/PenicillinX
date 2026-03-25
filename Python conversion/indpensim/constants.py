@@ -204,6 +204,12 @@ KW_WATER: float = 1e-14
 # Guard against log10(0) when converting pH_H → pH.
 PH_UNDERFLOW_MIN: float = 1e-30
 
+# Physical floor for [H+] inside the ODE.  At pH_H < PH_H_FLOOR the basic-branch
+# term Kw/pH_H² becomes O(1e4) h⁻¹ or larger, making the ODE positively unstable
+# for explicit solvers.  pH_H = 1e-8 corresponds to pH = 8; fermentation broth
+# should never reach pH > 8 under normal operating conditions.
+PH_H_FLOOR: float = 1e-8
+
 # ---------------------------------------------------------------------------
 # Vacuole population balance
 # ---------------------------------------------------------------------------
@@ -224,6 +230,10 @@ VACUOLE_INITIAL_RADIUS: float = 1.5e-4
 # Relative and absolute tolerances for the adaptive ODE solver (dopri5 / kvaerno5).
 ODE_RTOL: float = 1e-3
 ODE_ATOL: float = 1e-6
+
+# Denominator for adaptive solver minimum step size: dtmin = h_ode / ODE_DTMIN_FACTOR.
+# Limits how small the PID controller can shrink the step size before forcing a step.
+ODE_DTMIN_FACTOR: int = 100
 
 # Maximum number of internal steps for adaptive solver before giving up.
 ADAPTIVE_SOLVER_MAX_STEPS: int = 2000
