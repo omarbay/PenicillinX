@@ -19,7 +19,7 @@ import pandas as pd
 
 from orchestrator.schemas import Observation
 from orchestrator.services.analytics import STEP_HOURS
-from orchestrator.services.base import BaseService, ServiceError
+from orchestrator.services.base import BaseService
 
 
 class EconomicsService(BaseService):

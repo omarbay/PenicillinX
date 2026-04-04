@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from orchestrator.env import FermentationEnv
 from orchestrator.schemas import Action, Observation
-from orchestrator.services.base import BaseService, ServiceError
+from orchestrator.services.base import BaseService
 
 
 class HarvestService(BaseService):

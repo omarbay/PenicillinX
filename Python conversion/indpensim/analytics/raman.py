@@ -22,7 +22,6 @@ from pathlib import Path
 import numpy as np
 import scipy.io
 from scipy.signal import savgol_filter
-import jax
 import jax.numpy as jnp
 import jax.random as jr
 import equinox as eqx

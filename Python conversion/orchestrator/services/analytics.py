@@ -18,7 +18,7 @@ from typing import Optional
 import pandas as pd
 
 from orchestrator.schemas import Observation
-from orchestrator.services.base import BaseService, ServiceError
+from orchestrator.services.base import BaseService
 
 
 class AnalyticsService(BaseService):
