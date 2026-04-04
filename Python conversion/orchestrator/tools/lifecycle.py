@@ -159,6 +159,7 @@ def run_to_completion(
     session_id: str,
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Finish the batch using the current recipe (fast path).
 
@@ -184,7 +185,7 @@ def run_to_completion(
         temperature_setpoint: Hold this temperature [K] for remaining batch.
         ph_setpoint: Hold this pH for remaining batch.
     """
-    env = get_env_or_raise(session_id)
+    env = _env
 
     # Apply T/pH overrides as persistent setpoints if specified
     if temperature_setpoint is not None or ph_setpoint is not None:
@@ -254,6 +255,7 @@ def run_to_hour(
     harvest_rate: Optional[float] = None,
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Run the batch forward to a specific hour, optionally with overrides.
 
@@ -281,7 +283,7 @@ def run_to_hour(
     Returns:
         Observation at target hour, delta from start, and time info.
     """
-    env = get_env_or_raise(session_id)
+    env = _env
     prev_obs = env.get_observation()
     current_hour = prev_obs.time_hours
 

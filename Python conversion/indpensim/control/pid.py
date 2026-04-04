@@ -16,7 +16,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jax import Array
 
-from indpensim.constants import PID_TI_MIN_THRESHOLD, PID_TD_MIN_THRESHOLD
+from indpensim.constants import PID_TI_MIN_THRESHOLD, PID_TD_MIN_THRESHOLD, PID_H_MIN_THRESHOLD
 
 
 def pid_controller(
@@ -75,7 +75,7 @@ def pid_controller(
     P = ek - ek1
 
     Ti_nonzero = jnp.maximum(Ti, PID_TI_MIN_THRESHOLD)
-    h_nonzero = jnp.maximum(h, PID_TI_MIN_THRESHOLD)
+    h_nonzero = jnp.maximum(h, PID_H_MIN_THRESHOLD)
 
     # Integral component: I = e_k * h / Ti  (disabled if Ti too small)
     I = jnp.where(Ti > PID_TI_MIN_THRESHOLD, ek * h / Ti_nonzero, 0.0)

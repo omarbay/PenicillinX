@@ -294,6 +294,10 @@ PID_TI_MIN_THRESHOLD: float = 1e-7
 # Derivative time below this threshold disables the derivative term.
 PID_TD_MIN_THRESHOLD: float = 0.001
 
+# Sampling time (h) floor used in the derivative term denominator to guard
+# against division by zero. Distinct from PID_TI_MIN_THRESHOLD which guards Ti.
+PID_H_MIN_THRESHOLD: float = 1e-7
+
 # ---------------------------------------------------------------------------
 # ODE physical unit conversion constants
 # (MATLAB: indpensim_ode.m)

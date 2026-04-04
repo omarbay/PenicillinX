@@ -17,7 +17,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, Float
 import diffrax
 
-from indpensim.core.types import SimulationState, ControlInputs
+from indpensim.core.types import SimulationState, ControlInputs, StateIndex
 from indpensim.core.parameters import ModelParameters
 from indpensim.core.ode import compute_derivatives
 from indpensim.constants import (
@@ -49,10 +49,10 @@ def _clamp_state(y: Float[Array, "33"]) -> Float[Array, "33"]:
     # General floor: any state <= 0 is clamped to STATE_CLAMP_MIN.
     y_clamped = jnp.where(y <= 0.0, STATE_CLAMP_MIN, y)
 
-    # DO2 hard-clamp (index 1): if DO2 < 2 mg/L, set to 1 mg/L.
-    do2_needs_clamp = y_clamped[1] < DO2_CHECK_THRESHOLD
-    y_clamped = y_clamped.at[1].set(
-        jnp.where(do2_needs_clamp, DO2_CLAMP_VALUE, y_clamped[1])
+    # DO2 hard-clamp: if DO2 < 2 mg/L, set to 1 mg/L.
+    do2_needs_clamp = y_clamped[StateIndex.DO2] < DO2_CHECK_THRESHOLD
+    y_clamped = y_clamped.at[StateIndex.DO2].set(
+        jnp.where(do2_needs_clamp, DO2_CLAMP_VALUE, y_clamped[StateIndex.DO2])
     )
 
     return y_clamped

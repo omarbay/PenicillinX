@@ -14,7 +14,7 @@ Maps directly to MATLAB structures:
 from __future__ import annotations
 
 from enum import IntEnum
-from typing import NamedTuple
+from typing import Any, NamedTuple, Optional
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 import equinox as eqx
@@ -518,7 +518,12 @@ class BatchData(eqx.Module):
     PAA_offline: Channel
     NH3_offline: Channel
     Viscosity_offline: Channel
-    
+
+    # Raman spectroscopy: shape [2200, N] when Raman_spec != 0, else None.
+    raman_spectra: Optional[Any] = None
+    # PAA predictions from PLS model: shape [N] when Raman_spec == 2, else None.
+    paa_predictions: Optional[Any] = None
+
     @classmethod
     def create(cls, h: float, T: float) -> "BatchData":
         """Create batch structure with preallocated channels.

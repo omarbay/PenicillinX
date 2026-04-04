@@ -6,12 +6,12 @@ import copy
 from typing import Optional
 
 from orchestrator.tools._server import mcp, sessions, _snapshots
-from orchestrator.tools._helpers import get_env_or_raise, with_session
+from orchestrator.tools._helpers import with_session
 
 
 @mcp.tool()
 @with_session
-def snapshot(session_id: str, name: str) -> dict:
+def snapshot(session_id: str, name: str, _env=None) -> dict:
     """Save the current reactor state so you can branch from it later.
 
     Creates a deep copy of the entire simulation state at this moment,
@@ -43,10 +43,9 @@ def snapshot(session_id: str, name: str) -> dict:
     Returns:
         Confirmation with snapshot details.
     """
-    env = get_env_or_raise(session_id)
-    obs = env.get_observation()
+    obs = _env.get_observation()
 
-    _snapshots[name] = (session_id, copy.deepcopy(env._stepper))
+    _snapshots[name] = (session_id, copy.deepcopy(_env._stepper))
 
     return {
         "snapshot_name": name,

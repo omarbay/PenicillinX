@@ -394,7 +394,38 @@ def _ch(name: str, unit: str, y, t) -> Channel:
     return Channel(name=name, y_unit=unit, y=jnp.asarray(y), t=jnp.asarray(t))
 
 
-def assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
+def _compute_raman_spectra(state_array_np, N: int, h: float, raman_key) -> np.ndarray:
+    """Compute Raman spectra for all N timesteps using jax.vmap.
+
+    Args:
+        state_array_np: NumPy array of shape [N, 33] (scan state outputs).
+        N: Number of timesteps.
+        h: Sampling time [h].
+        raman_key: JAX PRNG key for noise generation.
+
+    Returns:
+        NumPy array of shape [2200, N] — one spectrum per timestep.
+    """
+    from indpensim.analytics.raman import RamanModel
+
+    raman_model = RamanModel()
+    state_jax = jnp.array(state_array_np)  # [N, 33]
+    ks = jnp.arange(1, N + 1, dtype=jnp.int32)
+    subkeys = jr.split(raman_key, N)         # [N, 2]
+    T_total = float(N * h)
+
+    def spectrum_at_step(state_t, k, subkey):
+        state_obj = SimulationState.from_array(state_t)
+        return raman_model.generate_spectrum(subkey, state_obj, k, h, T_total)
+
+    spectra = jax.vmap(spectrum_at_step)(state_jax, ks, subkeys)  # [N, 2200]
+    # MATLAB only generates spectra for k > 10; zero out the warmup steps.
+    from indpensim.analytics.raman import _RAMAN_START_STEP
+    spectra = jnp.where(ks[:, None] > _RAMAN_START_STEP, spectra, jnp.zeros_like(spectra))
+    return np.asarray(spectra).T  # [2200, N]
+
+
+def assemble_batch_data(outputs, t_vec, N, h, ctrl_flags, raman_key=None):
     """Build BatchData directly from scan outputs. No mutations."""
     st   = np.asarray(outputs[:, :33])
     ctrl = np.asarray(outputs[:, 33:])
@@ -424,6 +455,17 @@ def assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
                 PAA_off[idx] = st[idx - d, 29]
                 NH3_off[idx] = st[idx - d, 30]
                 Vis_off[idx] = st[idx - d, 9]
+
+    # Compute Raman spectra post-scan via vmap (avoids touching scan structure)
+    raman_spectra = None
+    paa_predictions = None
+    if ctrl_flags.Raman_spec != 0:
+        if raman_key is None:
+            raman_key = jr.PRNGKey(0)
+        raman_spectra = _compute_raman_spectra(st, N, h, raman_key)
+        if ctrl_flags.Raman_spec == 2:
+            from indpensim.analytics.raman import SubstratePrediction
+            paa_predictions = SubstratePrediction().predict_batch(raman_spectra)
 
     return BatchData(
         # Manipulated variables
@@ -490,6 +532,8 @@ def assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
         PAA_offline=_ch("Offline PAA", "mg/L", PAA_off, tv),
         NH3_offline=_ch("Offline NH3", "mg/L", NH3_off, tv),
         Viscosity_offline=_ch("Offline viscosity", "cP", Vis_off, tv),
+        raman_spectra=raman_spectra,
+        paa_predictions=paa_predictions,
     )
 
 
@@ -584,10 +628,15 @@ def indpensim(
     solver: str = "dopri5",
     ode_rtol: float = ODE_RTOL,
     ode_atol: float = ODE_ATOL,
+    raman_key=None,
 ) -> BatchData:
     """Main simulation function.
 
     Uses jax.lax.scan for the timestep loop.
+
+    Args:
+        raman_key: Optional JAX PRNG key for Raman noise. If None and
+            ctrl_flags.Raman_spec != 0, a fixed key (PRNGKey(0)) is used.
     """
     carry_init, xs, t_ends, N, h_ode = prepare_scan_inputs(
         x0, h, T, params, ctrl_flags, disturbances,
@@ -602,7 +651,7 @@ def indpensim(
         ode_rtol=jnp.array(ode_rtol), ode_atol=jnp.array(ode_atol),
     )
 
-    return assemble_batch_data(outputs, t_ends, N, h, ctrl_flags)
+    return assemble_batch_data(outputs, t_ends, N, h, ctrl_flags, raman_key=raman_key)
 
 
 def compute_batch_statistics(batch: BatchData, h: float) -> BatchStatistics:

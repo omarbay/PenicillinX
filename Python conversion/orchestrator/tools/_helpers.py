@@ -3,12 +3,16 @@
 Provides:
 - ``get_env_or_raise(session_id)`` — canonical session lookup with clear error.
 - ``build_setpoint_action(**kwargs)`` — DRY factory for Action(mode="setpoint").
-- ``@with_session`` — decorator that injects a validated env into tool functions.
+- ``@with_session`` — decorator that retrieves env once and injects it as ``_env``
+  into the wrapped function. FastMCP never sees ``_env`` (stripped from schema via
+  ``__signature__`` override).
 """
 
 from __future__ import annotations
 
 import functools
+import inspect
+import typing
 from typing import Optional
 
 from orchestrator.schemas import Action
@@ -82,17 +86,18 @@ def build_setpoint_action(
 
 
 def with_session(fn):
-    """Decorator that validates ``session_id`` and optionally exposes env.
+    """Retrieve env once and inject it as ``_env`` into the wrapped function.
 
-    The decorated function must accept ``session_id`` as its first parameter.
-    The decorator preserves that signature and verifies the session exists
-    before dispatching to the underlying function.
+    Eliminates the repeated ``get_env_or_raise(session_id)`` call inside every
+    tool body. The ``_env`` parameter is stripped from the wrapper's
+    ``__signature__`` so FastMCP never exposes it in the tool schema.
 
     Usage::
 
         @mcp.tool()
         @with_session
-        def my_tool(session_id: str, other_arg: str) -> dict:
+        def my_tool(session_id: str, other_arg: str, _env=None) -> dict:
+            obs = _env.get_observation()
             ...
 
     Raises:
@@ -100,6 +105,26 @@ def with_session(fn):
     """
     @functools.wraps(fn)
     def wrapper(session_id: str, *args, **kwargs):
-        get_env_or_raise(session_id)
-        return fn(session_id, *args, **kwargs)
+        env = get_env_or_raise(session_id)
+        return fn(session_id, *args, _env=env, **kwargs)
+
+    # `from __future__ import annotations` in the tool files makes all annotations
+    # lazy strings. Resolve them now using fn's own module globals so that
+    # FastMCP/Pydantic receives concrete type objects rather than strings.
+    # Without this, Pydantic tries to evaluate the strings in wrapper.__globals__
+    # (_helpers.py), which doesn't import every type used across all tool files.
+    resolved = typing.get_type_hints(fn)
+    wrapper.__annotations__ = {k: v for k, v in resolved.items() if k != '_env'}
+
+    # inspect.signature() reads Parameter.annotation directly from the signature
+    # object — not from __annotations__. Rebuild the signature so each Parameter
+    # carries a concrete type object and _env is excluded.
+    orig_sig = inspect.signature(fn)
+    visible_params = [
+        p.replace(annotation=resolved[name]) if name in resolved else p
+        for name, p in orig_sig.parameters.items()
+        if name != '_env'
+    ]
+    wrapper.__signature__ = orig_sig.replace(parameters=visible_params)
+
     return wrapper

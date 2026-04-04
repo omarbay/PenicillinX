@@ -217,6 +217,47 @@ class BatchResult:
         print(f"Total penicillin yield: {self.stats.penicillin_yield_total/1000:.1f} kg")
 
 
+# Operational calendar: standard 336 days/year (accounts for planned maintenance)
+# Matches MATLAB Generate_Production_Batch_data_V5.m assumption.
+_OPERATIONAL_DAYS_PER_YEAR: float = 336.0
+
+
+@dataclass
+class CampaignSummary:
+    """Campaign-level summary across all batches.
+
+    Mirrors the MATLAB ``Summmary_of_campaign`` matrix from
+    ``Generate_Production_Batch_data_V5.m``.
+
+    Attributes:
+        batches: Individual BatchResult for every completed batch.
+        penicillin_harvested_during: Penicillin harvested mid-batch [g] per batch.
+        penicillin_harvested_end: Penicillin remaining at end of batch [g] per batch.
+        penicillin_yield_total: Total penicillin yield [g] per batch.
+        batch_time_days: Batch length in days per batch.
+        n_batches_completed: Total number of batches run.
+        campaign_duration_hours: Total clock time including turnaround [h].
+    """
+
+    batches: list[BatchResult]
+    penicillin_harvested_during: list[float]
+    penicillin_harvested_end: list[float]
+    penicillin_yield_total: list[float]
+    batch_time_days: list[float]
+    n_batches_completed: int
+    campaign_duration_hours: float
+
+    def to_dataframe(self) -> pd.DataFrame:
+        """Return the campaign summary matrix as a pandas DataFrame."""
+        return pd.DataFrame({
+            "batch": range(1, self.n_batches_completed + 1),
+            "penicillin_harvested_during_g": self.penicillin_harvested_during,
+            "penicillin_harvested_end_g": self.penicillin_harvested_end,
+            "penicillin_yield_total_g": self.penicillin_yield_total,
+            "batch_time_days": self.batch_time_days,
+        })
+
+
 def simulate_batch(
     batch_number: int = 1,
     batch_length: float = 230.0,
@@ -498,8 +539,10 @@ def simulate_multiple_batches(
     # ---- Slice outputs and assemble per-batch results ----
     results = []
     for i in range(n_batches):
+        raman_key = jr.PRNGKey(base_seed + i) if ctrl_flags.Raman_spec != 0 else None
         batch_data = assemble_batch_data(
             outputs_batched[i], t_ends, N, sampling_time, ctrl_flags,
+            raman_key=raman_key,
         )
         stats = compute_batch_statistics(batch_data, sampling_time)
         results.append(BatchResult(
@@ -531,6 +574,165 @@ def simulate_multiple_batches_sequential(
         )
         results.append(result)
     return results
+
+
+def simulate_campaign(
+    duration_years: Optional[float] = None,
+    batch_configs: Optional[list[SimulationConfig]] = None,
+    batch_length: float = 230.0,
+    turnaround_h: float = 3.0,
+    base_seed: int = 42,
+    **kwargs,
+) -> CampaignSummary:
+    """Run a production campaign.
+
+    **Mode 1 — fill a time window** (provide ``duration_years``):
+    Schedules as many batches as fit into the campaign using a 336-day
+    operational calendar: ``n = floor(duration_years * 336 * 24 /
+    (batch_length + turnaround_h))``. All batches share the same
+    configuration with batch-to-batch seed variation. Extra keyword
+    arguments are forwarded to :func:`simulate_multiple_batches`.
+
+    **Mode 2 — explicit batch configs** (provide ``batch_configs``):
+    Runs each :class:`SimulationConfig` in order, one at a time. Each
+    batch can have a different fault type, control strategy, faults, etc.
+
+    Args:
+        duration_years: Campaign duration in years (Mode 1).
+        batch_configs: Per-batch configurations (Mode 2).
+        batch_length: Batch duration in hours for scheduling in Mode 1 (default 230).
+        turnaround_h: Bioreactor turnaround time between batches in hours (default 3).
+        base_seed: Starting seed for Mode 1 batch-to-batch variation (default 42).
+        **kwargs: Additional arguments forwarded to simulate_multiple_batches() in Mode 1.
+
+    Returns:
+        :class:`CampaignSummary` with per-batch statistics and campaign totals.
+
+    Raises:
+        ValueError: If neither or both of ``duration_years`` / ``batch_configs`` are given.
+        ValueError: If ``duration_years`` is too short to fit even one batch.
+    """
+    if duration_years is None and batch_configs is None:
+        raise ValueError(
+            "Provide either duration_years (Mode 1) or batch_configs (Mode 2)."
+        )
+    if duration_years is not None and batch_configs is not None:
+        raise ValueError("Provide duration_years OR batch_configs, not both.")
+
+    if duration_years is not None:
+        # Mode 1: fill time window
+        cycle_h = batch_length + turnaround_h
+        n_batches = int(math.floor(
+            duration_years * _OPERATIONAL_DAYS_PER_YEAR * 24.0 / cycle_h
+        ))
+        if n_batches < 1:
+            raise ValueError(
+                f"Campaign duration {duration_years} year(s) yields 0 batches "
+                f"(cycle time {cycle_h:.1f}h exceeds the available {duration_years * _OPERATIONAL_DAYS_PER_YEAR * 24:.0f}h)."
+            )
+        results = simulate_multiple_batches(
+            n_batches=n_batches,
+            base_seed=base_seed,
+            batch_length=batch_length,
+            **kwargs,
+        )
+        campaign_duration_hours = n_batches * cycle_h
+    else:
+        # Mode 2: explicit per-batch configs
+        results = []
+        for i, cfg in enumerate(batch_configs):
+            result = simulate_batch(
+                batch_number=cfg.batch_number,
+                seed=cfg.seed if cfg.seed is not None else base_seed + i,
+                batch_length=cfg.batch_length,
+                sampling_time=cfg.sampling_time,
+                control_strategy=cfg.control_strategy,
+                faults=cfg.faults,
+                disturbances_enabled=cfg.disturbances_enabled,
+                T_setpoint=cfg.T_setpoint,
+                pH_setpoint=cfg.pH_setpoint,
+                inhib_mode=cfg.inhib_mode,
+                ode_rtol=cfg.ode_rtol,
+                ode_atol=cfg.ode_atol,
+            )
+            results.append(result)
+        campaign_duration_hours = sum(
+            r.stats.batch_length + turnaround_h for r in results
+        )
+
+    return CampaignSummary(
+        batches=results,
+        penicillin_harvested_during=[
+            r.stats.penicillin_harvested_during_batch for r in results
+        ],
+        penicillin_harvested_end=[
+            r.stats.penicillin_harvested_end_of_batch for r in results
+        ],
+        penicillin_yield_total=[r.stats.penicillin_yield_total for r in results],
+        batch_time_days=[r.stats.batch_length / 24.0 for r in results],
+        n_batches_completed=len(results),
+        campaign_duration_hours=campaign_duration_hours,
+    )
+
+
+def export_campaign_csv(summary: CampaignSummary, path: str) -> None:
+    """Export the campaign summary matrix to a CSV file.
+
+    Columns: batch, penicillin_harvested_during_g, penicillin_harvested_end_g,
+    penicillin_yield_total_g, batch_time_days.
+
+    Args:
+        summary: CampaignSummary from :func:`simulate_campaign`.
+        path: Output file path.
+    """
+    summary.to_dataframe().to_csv(path, index=False)
+    logger.info("Campaign summary written to %s", path)
+
+
+def plot_campaign(summary: CampaignSummary, save_path: Optional[str] = None):
+    """Plot campaign overview: penicillin overlay and per-batch yield bar chart.
+
+    Args:
+        summary: CampaignSummary from :func:`simulate_campaign`.
+        save_path: If provided, save to this path instead of displaying.
+
+    Returns:
+        matplotlib Figure.
+    """
+    import matplotlib.pyplot as plt
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+
+    # Left panel: overlay penicillin [g/L] across all batches
+    for i, result in enumerate(summary.batches):
+        label = f"Batch {i + 1}" if summary.n_batches_completed <= 10 else None
+        ax1.plot(result.data.P.t, result.data.P.y, alpha=0.6, label=label)
+    ax1.set_xlabel("Time [h]")
+    ax1.set_ylabel("Penicillin [g/L]")
+    ax1.set_title("Penicillin concentration — all batches")
+    if summary.n_batches_completed <= 10:
+        ax1.legend(fontsize=8)
+
+    # Right panel: total yield per batch [kg]
+    batch_nums = range(1, summary.n_batches_completed + 1)
+    yields_kg = [y / 1000.0 for y in summary.penicillin_yield_total]
+    ax2.bar(batch_nums, yields_kg)
+    ax2.set_xlabel("Batch number")
+    ax2.set_ylabel("Total penicillin yield [kg]")
+    ax2.set_title("Per-batch yield")
+
+    fig.suptitle(
+        f"Campaign: {summary.n_batches_completed} batches, "
+        f"{summary.campaign_duration_hours:.0f} h total",
+        fontsize=12,
+    )
+    fig.tight_layout()
+
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+        logger.info("Campaign plot saved to %s", save_path)
+
+    return fig
 
 
 # ============================================================

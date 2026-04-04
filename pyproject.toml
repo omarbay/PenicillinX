@@ -56,7 +56,7 @@ Documentation = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator#r
 
 [tool.setuptools.packages.find]
 where = ["Python conversion"]
-include = ["indpensim*"]
+include = ["indpensim*", "orchestrator*"]
 
 [tool.black]
 line-length = 88
@@ -77,3 +77,4 @@ plugins = []
 testpaths = ["Python conversion/tests"]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"
+pythonpath = ["Python conversion"]
