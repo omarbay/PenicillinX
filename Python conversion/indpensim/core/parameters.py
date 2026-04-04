@@ -200,7 +200,13 @@ class ModelParameters(eqx.Module):
         _validate_parameter_bounds(params)
     
     def to_array(self) -> jnp.ndarray:
-        """Convert parameters to flat array matching MATLAB par(1:105)."""
+        """Convert parameters to a flat array of length 104.
+
+        MATLAB's par vector ran from par(1) to par(105), but par(42)
+        (``g``, gravitational acceleration) has been removed as a constant
+        rather than a tuneable parameter, reducing the length by one.
+        The returned array therefore has 104 elements, not 105.
+        """
         return jnp.array([
             self.mu_p, self.mux_max, self.ratio_mu_e_mu_b, self.P_std_dev,
             self.mean_P, self.mu_v, self.mu_a, self.mu_diff, self.beta_1,
