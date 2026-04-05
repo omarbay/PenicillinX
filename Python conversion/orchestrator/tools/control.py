@@ -140,15 +140,14 @@ def adjust_all(
     Returns:
         Updated observation and reward info.
     """
-    action = Action(
-        mode="setpoint",
-        fs_feed_rate=substrate_rate,
-        fg_aeration=aeration_rate,
-        foil_rate=oil_rate,
-        fpaa_rate=paa_rate,
-        fw_water=water_rate,
+    action = build_setpoint_action(
+        substrate_rate=substrate_rate,
+        aeration_rate=aeration_rate,
+        oil_rate=oil_rate,
+        paa_rate=paa_rate,
+        water_rate=water_rate,
         pressure=pressure,
-        fremoved=-abs(harvest_rate) if harvest_rate else None,
+        harvest_rate=harvest_rate,
         t_setpoint=temperature_setpoint,
         ph_setpoint=ph_setpoint,
     )
