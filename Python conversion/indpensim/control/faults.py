@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from indpensim.constants import (
     FAULT_RAMP_START_STEP,
@@ -39,6 +39,30 @@ from indpensim.constants import (
     FAULT_T_DRIFT_MAX,
     FAULT_PH_DRIFT_MAX,
 )
+
+
+# ---------------------------------------------------------------------------
+# Fault application result
+# ---------------------------------------------------------------------------
+
+class FaultApplicationResult(NamedTuple):
+    """Unified return type for all fault-application functions.
+
+    Fields are ordered to be backward-compatible with the previous 9-tuple
+    return of ``apply_custom_faults``.  ``apply_faults`` now also returns
+    this type with ``overridden={}``; callers that only care about the first
+    8 fields can continue to unpack positionally.
+    """
+
+    fg: float
+    pressure: float
+    fs: float
+    fb: float
+    fc: float
+    t_error: float
+    ph_error: float
+    any_active: bool
+    overridden: Dict[str, float]
 
 
 # ---------------------------------------------------------------------------
@@ -212,14 +236,18 @@ def apply_faults(
     Fs: float,
     Fb: float,
     Fc: float,
-) -> Tuple[float, float, float, float, float, float, float, bool]:
-    """Apply MATLAB faults. Returns (Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred)."""
+) -> FaultApplicationResult:
+    """Apply MATLAB faults.
+
+    Returns a :class:`FaultApplicationResult` with ``overridden={}`` (MATLAB
+    faults do not track per-variable override history).
+    """
     fault_occurred = False
     T_error = 0.0
     pH_error = 0.0
 
     if fault_type == 0:
-        return Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred
+        return FaultApplicationResult(Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred, {})
 
     var_map = {"Fg": Fg, "pressure": pressure, "Fs": Fs, "Fb": Fb, "Fc": Fc}
     types_to_apply = range(1, 6) if fault_type == 6 else [fault_type]
@@ -244,7 +272,7 @@ def apply_faults(
         pH_error = get_ph_sensor_error(k)
         fault_occurred = pH_error > 0
 
-    return Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred
+    return FaultApplicationResult(Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred, {})
 
 
 def apply_custom_faults(
@@ -257,10 +285,10 @@ def apply_custom_faults(
     Fc: float,
     T_error: float,
     pH_error: float,
-) -> Tuple[float, float, float, float, float, float, float, bool, Dict[str, float]]:
+) -> FaultApplicationResult:
     """Apply custom faults on top of MATLAB fault values."""
     if not custom_faults:
-        return Fg, pressure, Fs, Fb, Fc, T_error, pH_error, False, {}
+        return FaultApplicationResult(Fg, pressure, Fs, Fb, Fc, T_error, pH_error, False, {})
 
     var_map = {"Fg": Fg, "pressure": pressure, "Fs": Fs, "Fb": Fb, "Fc": Fc}
     any_active = False
@@ -286,7 +314,7 @@ def apply_custom_faults(
                 pH_error += drift
                 overridden["pH_error"] = pH_error - drift
 
-    return (
+    return FaultApplicationResult(
         var_map["Fg"], var_map["pressure"], var_map["Fs"],
         var_map["Fb"], var_map["Fc"],
         T_error, pH_error, any_active, overridden,
@@ -302,7 +330,7 @@ def apply_all_faults(
     Fs: float,
     Fb: float,
     Fc: float,
-) -> Tuple[float, float, float, float, float, float, float, bool]:
+) -> FaultApplicationResult:
     """Apply MATLAB faults then custom faults in a single call.
 
     This is the canonical entry point for the stepper path. Both
@@ -316,16 +344,22 @@ def apply_all_faults(
         Fg, pressure, Fs, Fb, Fc: Current actuator values.
 
     Returns:
-        Tuple of (Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred).
-        ``fault_occurred`` is True if any MATLAB or custom fault was active.
+        :class:`FaultApplicationResult` with combined MATLAB + custom fault
+        effects.  ``any_active`` is True if any fault was triggered.
+        ``overridden`` reflects variables changed by custom faults only.
     """
-    Fg, pressure, Fs, Fb, Fc, T_error, pH_error, matlab_occurred = apply_faults(
-        k, fault_type, Fg, pressure, Fs, Fb, Fc
+    matlab = apply_faults(k, fault_type, Fg, pressure, Fs, Fb, Fc)
+    custom = apply_custom_faults(
+        k, custom_faults,
+        matlab.fg, matlab.pressure, matlab.fs, matlab.fb, matlab.fc,
+        matlab.t_error, matlab.ph_error,
     )
-    Fg, pressure, Fs, Fb, Fc, T_error, pH_error, custom_occurred, _ = apply_custom_faults(
-        k, custom_faults, Fg, pressure, Fs, Fb, Fc, T_error, pH_error
+    return FaultApplicationResult(
+        custom.fg, custom.pressure, custom.fs, custom.fb, custom.fc,
+        custom.t_error, custom.ph_error,
+        matlab.any_active or custom.any_active,
+        custom.overridden,
     )
-    return Fg, pressure, Fs, Fb, Fc, T_error, pH_error, matlab_occurred or custom_occurred
 
 
 # ============================================================

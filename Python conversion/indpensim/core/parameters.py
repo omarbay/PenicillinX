@@ -17,6 +17,8 @@ import jax.numpy as jnp
 import jax.random as jr
 import equinox as eqx
 
+from indpensim.core.types import InitialConditions
+
 
 class ModelParameters(eqx.Module):
     """Complete set of 105 model parameters.
@@ -194,11 +196,6 @@ class ModelParameters(eqx.Module):
     # Heat transfer coefficient
     alpha_1: float = 2451.8       # par(105) Heat transfer coefficient [kJ/m³]
 
-    @classmethod
-    def validate(cls, params: "ModelParameters") -> None:
-        """Validate model parameters against basic physical bounds."""
-        _validate_parameter_bounds(params)
-    
     def to_array(self) -> jnp.ndarray:
         """Convert parameters to a flat array of length 104.
 
@@ -248,11 +245,6 @@ def validate_parameters(params: ModelParameters) -> None:
     Raises:
         ValueError: If any parameter violates its physical constraint.
     """
-    ModelParameters.validate(params)
-
-
-def _validate_parameter_bounds(params: ModelParameters) -> None:
-    """Shared implementation for parameter validation entry points."""
     # Specific growth rates must be positive
     if params.mu_p <= 0:
         raise ValueError(f"mu_p (penicillin growth rate) must be > 0, got {params.mu_p}")
@@ -359,19 +351,17 @@ def create_parameters_with_variation(
 
 def create_randomized_initial_conditions(
     key: jr.PRNGKey,
-) -> "InitialConditions":
+) -> InitialConditions:
     """Create initial conditions with random variation.
-    
+
     Matches MATLAB indpensim_run.m lines 77-128.
-    
+
     Args:
         key: JAX random key
-        
+
     Returns:
         InitialConditions with randomized values.
     """
-    from indpensim.core.types import InitialConditions
-    
     keys = jr.split(key, 15)
     
     intial_conds = 0.5 + 0.05 * jr.normal(keys[0])

@@ -10,6 +10,8 @@ from indpensim.core.types import (
     ControlInputs,
     BatchData,
     Channel,
+    StateIndex,
+    ControlOutputIndex,
 )
 from indpensim.core.parameters import ModelParameters, create_default_parameters
 
@@ -20,6 +22,8 @@ __all__ = [
     "ControlInputs",
     "BatchData",
     "Channel",
+    "StateIndex",
+    "ControlOutputIndex",
     "ModelParameters",
     "create_default_parameters",
 ]

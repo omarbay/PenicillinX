@@ -6,3 +6,5 @@ CLAUDE.md
 venv/
 **/*.egg-info
 **/build
+**/dist
+**/.pytest_cache

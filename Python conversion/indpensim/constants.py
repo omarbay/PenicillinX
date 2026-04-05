@@ -223,6 +223,20 @@ VACUOLE_N_BINS: int = 10
 VACUOLE_INITIAL_RADIUS: float = 1.5e-4
 
 # ---------------------------------------------------------------------------
+# Default agitator and viscosity values
+# (MATLAB: indpensim.m / indpensim_ode.m — RPM is fixed at 100; initial
+#  viscosity and viscosity_flag=0 initial value are both 4 cP)
+# ---------------------------------------------------------------------------
+
+# Agitator speed [RPM] — held constant throughout the simulation.
+DEFAULT_RPM: float = 100.0
+
+# Initial broth viscosity [cP] used in ControlInputs and SimulationState.
+# Matches the viscosity floor VISCOSITY_MIN (1 cP) guard but is the
+# starting value, not the minimum.
+DEFAULT_VISCOSITY: float = 4.0
+
+# ---------------------------------------------------------------------------
 # ODE adaptive solver settings
 # (MATLAB: indpensim.m uses fixed-step RK4; Python uses diffrax adaptive)
 # ---------------------------------------------------------------------------

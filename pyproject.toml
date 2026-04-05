@@ -49,6 +49,12 @@ docs = [
     "mkdocs-material>=9.0.0",
     "mkdocstrings[python]>=0.24.0",
 ]
+mcp = [
+    "mcp>=1.0.0",
+]
+orchestrator = [
+    "mcp>=1.0.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator"
@@ -78,3 +84,6 @@ testpaths = ["Python conversion/tests"]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"
 pythonpath = ["Python conversion"]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+]

@@ -82,6 +82,34 @@ _STATE_FIELDS: tuple = (
 )
 
 
+class ControlOutputIndex(IntEnum):
+    """Named indices into the 13-element control output slice of each scan row.
+
+    The scan body packs its output as:
+        [state (0:33) | control (33:46)]
+
+    where the control slice has this layout.  Using named indices here
+    instead of raw literals in ``assemble_batch_data`` makes the pack/unpack
+    contract explicit and prevents silent breakage if the order changes.
+
+    The trailing ``fault_ref`` column (index 12) is a scalar flag, not a
+    manipulated variable, but is included so the full control slice is covered.
+    """
+    Fg         = 0
+    RPM        = 1
+    Fs         = 2
+    Foil       = 3
+    Fa         = 4
+    Fb         = 5
+    Fc         = 6
+    Fh         = 7
+    Fw         = 8
+    Fpaa       = 9
+    pressure   = 10
+    F_discharge = 11
+    fault_ref  = 12
+
+
 class InitialConditions(eqx.Module):
     """Initial state values for simulation.
     
@@ -400,9 +428,9 @@ class Channel(eqx.Module):
     
     name: str
     y_unit: str
+    t: Float[Array, "N"]
+    y: Float[Array, "N"]
     t_unit: str = "h"
-    t: Float[Array, "N"] = None
-    y: Float[Array, "N"] = None
     
     @classmethod
     def create(

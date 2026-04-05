@@ -47,6 +47,7 @@ from indpensim.core.chemistry import pH_H_to_pH
 from indpensim.control.pid import pid_controller
 from indpensim.control.sbc import get_sbc_inputs
 from indpensim.control.faults import (
+    FaultApplicationResult,
     apply_faults,
     apply_custom_faults,
     apply_all_faults,
@@ -1082,7 +1083,7 @@ def step_simulation(
             Fh = FLOW_MIN
 
         # MATLAB faults (replicates _scan_core lines 225-231)
-        Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred = apply_faults(
+        Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred, _ = apply_faults(
             k, ctrl_flags.Faults, Fg, pressure, Fs, Fb, Fc
         )
 

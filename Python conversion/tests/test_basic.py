@@ -402,70 +402,68 @@ class TestFaults:
 
     def test_fault_0_no_change(self):
         """Fault 0: all variables unchanged, fault_occurred=False."""
-        Fg, pressure, Fs, Fb, Fc, T_err, pH_err, fault = self._call(110, 0)
-        assert Fg == self._Fg
-        assert pressure == self._pressure
-        assert Fs == self._Fs
-        assert not fault
+        r = self._call(110, 0)
+        assert r.fg == self._Fg
+        assert r.pressure == self._pressure
+        assert r.fs == self._Fs
+        assert not r.any_active
 
     def test_fault_1_aeration_inside_window(self):
         """Fault 1: Fg set to 20 within k=100-120."""
-        Fg, _, _, _, _, _, _, fault = self._call(110, 1)
-        assert Fg == pytest.approx(20.0)
-        assert fault
+        r = self._call(110, 1)
+        assert r.fg == pytest.approx(20.0)
+        assert r.any_active
 
     def test_fault_1_aeration_outside_window(self):
         """Fault 1: Fg unchanged outside fault windows."""
-        Fg, _, _, _, _, _, _, fault = self._call(50, 1)
-        assert Fg == self._Fg
-        assert not fault
+        r = self._call(50, 1)
+        assert r.fg == self._Fg
+        assert not r.any_active
 
     def test_fault_2_pressure_inside_window(self):
         """Fault 2: pressure set to 2 within k=500-520."""
-        _, pressure, _, _, _, _, _, fault = self._call(510, 2)
-        assert pressure == pytest.approx(2.0)
-        assert fault
+        r = self._call(510, 2)
+        assert r.pressure == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_2_pressure_outside_window(self):
         """Fault 2: pressure unchanged outside fault windows."""
-        _, pressure, _, _, _, _, _, fault = self._call(400, 2)
-        assert pressure == self._pressure
-        assert not fault
+        r = self._call(400, 2)
+        assert r.pressure == self._pressure
+        assert not r.any_active
 
     def test_fault_3_substrate_first_window(self):
         """Fault 3: Fs set to 2 within k=100-150."""
-        _, _, Fs, _, _, _, _, fault = self._call(120, 3)
-        assert Fs == pytest.approx(2.0)
-        assert fault
+        r = self._call(120, 3)
+        assert r.fs == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_3_substrate_outside_window(self):
         """Fault 3: Fs unchanged before fault windows."""
-        _, _, Fs, _, _, _, _, fault = self._call(50, 3)
-        assert Fs == self._Fs
-        assert not fault
+        r = self._call(50, 3)
+        assert r.fs == self._Fs
+        assert not r.any_active
 
     def test_fault_4_base_inside_window(self):
         """Fault 4: Fb set to 5 within k=400-420."""
-        _, _, _, Fb, _, _, _, fault = self._call(410, 4)
-        assert Fb == pytest.approx(5.0)
-        assert fault
+        r = self._call(410, 4)
+        assert r.fb == pytest.approx(5.0)
+        assert r.any_active
 
     def test_fault_5_coolant_inside_window(self):
         """Fault 5: Fc set to 2 within k=350-450."""
-        _, _, _, _, Fc, _, _, fault = self._call(400, 5)
-        assert Fc == pytest.approx(2.0)
-        assert fault
+        r = self._call(400, 5)
+        assert r.fc == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_6_all_faults_combined(self):
         """Fault 6: all actuator faults apply simultaneously in their windows."""
         from indpensim.control.faults import apply_faults
         # Use k=500 which is in both aeration (500-550) and pressure (500-520) windows
-        Fg, pressure, _, _, _, _, _, fault = apply_faults(
-            500, 6, self._Fg, self._pressure, self._Fs, self._Fb, self._Fc
-        )
-        assert Fg == pytest.approx(20.0)
-        assert pressure == pytest.approx(2.0)
-        assert fault
+        r = apply_faults(500, 6, self._Fg, self._pressure, self._Fs, self._Fb, self._Fc)
+        assert r.fg == pytest.approx(20.0)
+        assert r.pressure == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_7_temperature_sensor_ramp(self):
         """Fault 7: T sensor error is 0 before k=200, ramps to 0.4 at k=800."""
@@ -491,17 +489,17 @@ class TestFaults:
 
     def test_fault_7_apply_faults_returns_error(self):
         """Fault 7: apply_faults returns a non-zero T_error in the ramp window."""
-        _, _, _, _, _, T_err, pH_err, fault = self._call(500, 7)
-        assert T_err > 0.0
-        assert pH_err == pytest.approx(0.0)
-        assert fault
+        r = self._call(500, 7)
+        assert r.t_error > 0.0
+        assert r.ph_error == pytest.approx(0.0)
+        assert r.any_active
 
     def test_fault_8_apply_faults_returns_error(self):
         """Fault 8: apply_faults returns a non-zero pH_error in the ramp window."""
-        _, _, _, _, _, T_err, pH_err, fault = self._call(500, 8)
-        assert pH_err > 0.0
-        assert T_err == pytest.approx(0.0)
-        assert fault
+        r = self._call(500, 8)
+        assert r.ph_error > 0.0
+        assert r.t_error == pytest.approx(0.0)
+        assert r.any_active
 
 
 @pytest.mark.parametrize("inhib_mode", [0, 1, 2])
@@ -718,17 +716,17 @@ class TestParameterValidation:
     """Validation checks for physical parameter bounds."""
 
     def test_model_parameters_validate_accepts_defaults(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters()
-        ModelParameters.validate(params)
+        validate_parameters(params)
 
     def test_model_parameters_validate_rejects_negative_growth_rate(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(mu_p=-0.01)
         with pytest.raises(ValueError, match="mu_p"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
 
 class TestPhysicsInvariants:
@@ -842,59 +840,59 @@ class TestParameterValidationExtended:
     """T7: Extended parameter validation bounds from C10."""
 
     def test_yield_coefficient_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(Y_sX=-1.0)
         with pytest.raises(ValueError, match="Y_sX"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
     def test_yield_o2_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(Y_O2_X=-1.0)
         with pytest.raises(ValueError, match="Y_O2_X"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
     def test_epsilon_out_of_range_raises(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(epsilon=1.5)
         with pytest.raises(ValueError, match="epsilon"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
     def test_epsilon_zero_raises(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(epsilon=0.0)
         with pytest.raises(ValueError, match="epsilon"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
     def test_alpha_kla_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(alpha_kla=-5.0)
         with pytest.raises(ValueError, match="alpha_kla"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
     def test_morphological_rate_zero_raises(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(mu_diff=0.0)
         with pytest.raises(ValueError, match="mu_diff"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
     def test_maintenance_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters
+        from indpensim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(m_s=-0.1)
         with pytest.raises(ValueError, match="m_s"):
-            ModelParameters.validate(params)
+            validate_parameters(params)
 
     def test_default_parameters_pass_extended_validation(self):
-        from indpensim.core.parameters import create_default_parameters, ModelParameters
+        from indpensim.core.parameters import create_default_parameters, validate_parameters
 
         params = create_default_parameters()
-        ModelParameters.validate(params)  # Must not raise
+        validate_parameters(params)  # Must not raise
 
 
 if __name__ == "__main__":

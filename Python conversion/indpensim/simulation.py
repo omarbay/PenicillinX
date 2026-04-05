@@ -25,6 +25,7 @@ from indpensim.core.types import (
     BatchStatistics,
     Channel,
     StateIndex,
+    ControlOutputIndex,
 )
 from indpensim.core.parameters import ModelParameters
 from indpensim.core.solver import solve_step
@@ -60,6 +61,8 @@ from indpensim.constants import (
     FAULT_PH_DRIFT_MAX,
     ODE_RTOL,
     ODE_ATOL,
+    DEFAULT_RPM,
+    DEFAULT_VISCOSITY,
 )
 
 
@@ -108,42 +111,35 @@ def precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
     pH_error = np.zeros(N)
     fault_flag = np.zeros(N, dtype=bool)
 
-    if fault_type == 0:
-        pass  # all zeros
-    else:
+    if fault_type != 0:
         types_to_apply = range(1, 6) if fault_type == 6 else [fault_type]
         for ft in types_to_apply:
             if ft in _FAULT_WINDOWS:
                 for var_name, windows in _FAULT_WINDOWS[ft].items():
                     for k_start, k_end, val in windows:
-                        for k in range(k_start, min(k_end + 1, N + 1)):
-                            idx = k - 1
-                            if 0 <= idx < N:
-                                active[var_name][idx] = True
-                                value[var_name][idx] = val
-                                fault_flag[idx] = True
+                        lo = max(k_start - 1, 0)
+                        hi = min(k_end, N)
+                        active[var_name][lo:hi] = True
+                        value[var_name][lo:hi] = val
+                        fault_flag[lo:hi] = True
+
+        ks = np.arange(1, N + 1)
 
         if fault_type == 7:
-            for k in range(1, N + 1):
-                idx = k - 1
-                if k <= FAULT_RAMP_START_STEP:
-                    T_error[idx] = 0.0
-                elif k <= FAULT_RAMP_END_STEP:
-                    T_error[idx] = FAULT_T_DRIFT_MAX * (k - FAULT_RAMP_START_STEP) / FAULT_RAMP_SPAN
-                else:
-                    T_error[idx] = FAULT_T_DRIFT_MAX
-                fault_flag[idx] = T_error[idx] > 0
+            T_error = np.clip(
+                FAULT_T_DRIFT_MAX * (ks - FAULT_RAMP_START_STEP) / FAULT_RAMP_SPAN,
+                0.0,
+                FAULT_T_DRIFT_MAX,
+            )
+            fault_flag |= T_error > 0
 
         if fault_type == 8:
-            for k in range(1, N + 1):
-                idx = k - 1
-                if k <= FAULT_RAMP_START_STEP:
-                    pH_error[idx] = 0.0
-                elif k <= FAULT_RAMP_END_STEP:
-                    pH_error[idx] = FAULT_PH_DRIFT_MAX * (k - FAULT_RAMP_START_STEP) / FAULT_RAMP_SPAN
-                else:
-                    pH_error[idx] = FAULT_PH_DRIFT_MAX
-                fault_flag[idx] = pH_error[idx] > 0
+            pH_error = np.clip(
+                FAULT_PH_DRIFT_MAX * (ks - FAULT_RAMP_START_STEP) / FAULT_RAMP_SPAN,
+                0.0,
+                FAULT_PH_DRIFT_MAX,
+            )
+            fault_flag |= pH_error > 0
 
     result = {}
     for n in names:
@@ -257,9 +253,9 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
 
         # ---- Build ControlInputs ----
         inputs = ControlInputs(
-            Fg=Fg, RPM=100.0, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb,
+            Fg=Fg, RPM=DEFAULT_RPM, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb,
             Fc=Fc, Fh=Fh, Fw=Fw, Fpaa=Fpaa, pressure=pressure,
-            viscosity=4.0, Fremoved=F_discharge, NH3_shots=0.0,
+            viscosity=DEFAULT_VISCOSITY, Fremoved=F_discharge, NH3_shots=0.0,
             Fault_ref=fault_ref,
         )
 
@@ -312,11 +308,11 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
         # ---- Output row ----
         # Pack: state(33) + control(12) + fault_ref(1) = 46 values
         output = jnp.concatenate([
-            new_state_arr,                               # 0:33  state
-            jnp.array([Fg, 100.0, Fs, Foil, Fa, Fb,     # 33:45 controls
+            new_state_arr,                                      # 0:33  state
+            jnp.array([Fg, DEFAULT_RPM, Fs, Foil, Fa, Fb,      # 33:45 controls
                         Fc, Fh, Fw, Fpaa, pressure,
                         F_discharge]),
-            jnp.array([fault_ref]),                       # 45    fault_ref
+            jnp.array([fault_ref]),                             # 45    fault_ref
         ])
 
         return new_carry, output
@@ -431,30 +427,39 @@ def assemble_batch_data(outputs, t_vec, N, h, ctrl_flags, raman_key=None):
     ctrl = np.asarray(outputs[:, 33:])
     tv   = np.asarray(t_vec)
 
-    X_total = st[:, 11] + st[:, 12] + st[:, 13] + st[:, 14]
+    SI = StateIndex
+    CI = ControlOutputIndex
+
+    X_total = (
+        st[:, SI.a0] + st[:, SI.a1] + st[:, SI.a3] + st[:, SI.a4]
+    )
 
     # OUR / CER
-    Fg_arr, O2_arr, CO2_arr = ctrl[:, 0], st[:, 2], st[:, 27]
+    Fg_arr = ctrl[:, CI.Fg]
+    O2_arr = st[:, SI.O2]
+    CO2_arr = st[:, SI.CO2outgas]
     OUR, CER = compute_our_cer(Fg_arr, O2_arr, CO2_arr)
 
-    # Offline measurements
+    # Offline measurements (vectorized)
     Off_m, Off_d = ctrl_flags.Off_line_m, ctrl_flags.Off_line_delay
     P_off   = np.full(N, np.nan)
     X_off   = np.full(N, np.nan)
     PAA_off = np.full(N, np.nan)
     NH3_off = np.full(N, np.nan)
     Vis_off = np.full(N, np.nan)
-    for idx in range(N):
-        kk = idx + 1
-        t_val = float(tv[idx])
-        if (abs(t_val % Off_m) < h / 2.0 or kk == 1 or kk == N) and kk > Off_d:
-            d = Off_d
-            if idx - d >= 0:
-                P_off[idx]   = st[idx - d, 3]
-                X_off[idx]   = X_total[idx - d]
-                PAA_off[idx] = st[idx - d, 29]
-                NH3_off[idx] = st[idx - d, 30]
-                Vis_off[idx] = st[idx - d, 9]
+    kk = np.arange(1, N + 1)
+    sample_mask = (
+        (np.abs(tv % Off_m) < h / 2.0) | (kk == 1) | (kk == N)
+    ) & (kk > Off_d)
+    sample_idxs = np.where(sample_mask)[0]
+    for idx in sample_idxs:
+        src = idx - Off_d
+        if src >= 0:
+            P_off[idx]   = st[src, SI.P]
+            X_off[idx]   = X_total[src]
+            PAA_off[idx] = st[src, SI.PAA]
+            NH3_off[idx] = st[src, SI.NH3]
+            Vis_off[idx] = st[src, SI.viscosity]
 
     # Compute Raman spectra post-scan via vmap (avoids touching scan structure)
     raman_spectra = None
@@ -469,61 +474,61 @@ def assemble_batch_data(outputs, t_vec, N, h, ctrl_flags, raman_key=None):
 
     return BatchData(
         # Manipulated variables
-        Fg=_ch("Aeration rate", "L/h", ctrl[:, 0], tv),
-        RPM=_ch("Agitator RPM", "RPM", ctrl[:, 1], tv),
-        Fs=_ch("Sugar feed rate", "L/h", ctrl[:, 2], tv),
-        Foil=_ch("Oil flow rate", "L/h", ctrl[:, 3], tv),
-        Fa=_ch("Acid flow rate", "L/h", ctrl[:, 4], tv),
-        Fb=_ch("Base flow rate", "L/h", ctrl[:, 5], tv),
-        Fc=_ch("Cooling water flow rate", "L/h", ctrl[:, 6], tv),
-        Fh=_ch("Heating water flow rate", "L/h", ctrl[:, 7], tv),
-        Fw=_ch("Water injection rate", "L/h", ctrl[:, 8], tv),
-        Fpaa=_ch("PAA flow rate", "L/h", ctrl[:, 9], tv),
-        pressure=_ch("Air head pressure", "bar", ctrl[:, 10], tv),
-        Fremoved=_ch("Discharge rate", "L/h", ctrl[:, 11], tv),
+        Fg=_ch("Aeration rate", "L/h", ctrl[:, CI.Fg], tv),
+        RPM=_ch("Agitator RPM", "RPM", ctrl[:, CI.RPM], tv),
+        Fs=_ch("Sugar feed rate", "L/h", ctrl[:, CI.Fs], tv),
+        Foil=_ch("Oil flow rate", "L/h", ctrl[:, CI.Foil], tv),
+        Fa=_ch("Acid flow rate", "L/h", ctrl[:, CI.Fa], tv),
+        Fb=_ch("Base flow rate", "L/h", ctrl[:, CI.Fb], tv),
+        Fc=_ch("Cooling water flow rate", "L/h", ctrl[:, CI.Fc], tv),
+        Fh=_ch("Heating water flow rate", "L/h", ctrl[:, CI.Fh], tv),
+        Fw=_ch("Water injection rate", "L/h", ctrl[:, CI.Fw], tv),
+        Fpaa=_ch("PAA flow rate", "L/h", ctrl[:, CI.Fpaa], tv),
+        pressure=_ch("Air head pressure", "bar", ctrl[:, CI.pressure], tv),
+        Fremoved=_ch("Discharge rate", "L/h", ctrl[:, CI.F_discharge], tv),
         # Primary states
-        S=_ch("Substrate concentration", "g/L", st[:, 0], tv),
-        DO2=_ch("Dissolved oxygen", "mg/L", st[:, 1], tv),
+        S=_ch("Substrate concentration", "g/L", st[:, SI.S], tv),
+        DO2=_ch("Dissolved oxygen", "mg/L", st[:, SI.DO2], tv),
         X=_ch("Biomass concentration", "g/L", X_total, tv),
-        P=_ch("Penicillin concentration", "g/L", st[:, 3], tv),
-        V=_ch("Vessel volume", "L", st[:, 4], tv),
-        Wt=_ch("Vessel weight", "kg", st[:, 5], tv),
-        pH=_ch("pH", "pH", pH_H_to_pH(st[:, 6]), tv),
-        T=_ch("Temperature", "K", st[:, 7], tv),
-        Q=_ch("Generated heat", "kJ", st[:, 8] / 1000.0, tv),
-        Viscosity=_ch("Viscosity", "cP", st[:, 9], tv),
-        Culture_age=_ch("Culture age", "h", st[:, 10], tv),
+        P=_ch("Penicillin concentration", "g/L", st[:, SI.P], tv),
+        V=_ch("Vessel volume", "L", st[:, SI.V], tv),
+        Wt=_ch("Vessel weight", "kg", st[:, SI.Wt], tv),
+        pH=_ch("pH", "pH", pH_H_to_pH(st[:, SI.pH_H]), tv),
+        T=_ch("Temperature", "K", st[:, SI.T], tv),
+        Q=_ch("Generated heat", "kJ", st[:, SI.Q] / 1000.0, tv),
+        Viscosity=_ch("Viscosity", "cP", st[:, SI.viscosity], tv),
+        Culture_age=_ch("Culture age", "h", st[:, SI.culture_age], tv),
         # Biomass regions
-        a0=_ch("Biomass A0 (growing)", "g/L", st[:, 11], tv),
-        a1=_ch("Biomass A1 (non-growing)", "g/L", st[:, 12], tv),
-        a3=_ch("Biomass A3 (degenerated)", "g/L", st[:, 13], tv),
-        a4=_ch("Biomass A4 (autolysed)", "g/L", st[:, 14], tv),
+        a0=_ch("Biomass A0 (growing)", "g/L", st[:, SI.a0], tv),
+        a1=_ch("Biomass A1 (non-growing)", "g/L", st[:, SI.a1], tv),
+        a3=_ch("Biomass A3 (degenerated)", "g/L", st[:, SI.a3], tv),
+        a4=_ch("Biomass A4 (autolysed)", "g/L", st[:, SI.a4], tv),
         # Vacuoles
-        n0=_ch("Vacuole n0", "-", st[:, 15], tv),
-        n1=_ch("Vacuole n1", "-", st[:, 16], tv),
-        n2=_ch("Vacuole n2", "-", st[:, 17], tv),
-        n3=_ch("Vacuole n3", "-", st[:, 18], tv),
-        n4=_ch("Vacuole n4", "-", st[:, 19], tv),
-        n5=_ch("Vacuole n5", "-", st[:, 20], tv),
-        n6=_ch("Vacuole n6", "-", st[:, 21], tv),
-        n7=_ch("Vacuole n7", "-", st[:, 22], tv),
-        n8=_ch("Vacuole n8", "-", st[:, 23], tv),
-        n9=_ch("Vacuole n9", "-", st[:, 24], tv),
-        nm=_ch("Vacuole nm", "-", st[:, 25], tv),
-        phi0=_ch("Mean vacuole volume", "-", st[:, 26], tv),
+        n0=_ch("Vacuole n0", "-", st[:, SI.n0], tv),
+        n1=_ch("Vacuole n1", "-", st[:, SI.n1], tv),
+        n2=_ch("Vacuole n2", "-", st[:, SI.n2], tv),
+        n3=_ch("Vacuole n3", "-", st[:, SI.n3], tv),
+        n4=_ch("Vacuole n4", "-", st[:, SI.n4], tv),
+        n5=_ch("Vacuole n5", "-", st[:, SI.n5], tv),
+        n6=_ch("Vacuole n6", "-", st[:, SI.n6], tv),
+        n7=_ch("Vacuole n7", "-", st[:, SI.n7], tv),
+        n8=_ch("Vacuole n8", "-", st[:, SI.n8], tv),
+        n9=_ch("Vacuole n9", "-", st[:, SI.n9], tv),
+        nm=_ch("Vacuole nm", "-", st[:, SI.nm], tv),
+        phi0=_ch("Mean vacuole volume", "-", st[:, SI.phi0], tv),
         # Gas phase
-        O2=_ch("O2 off-gas", "%", st[:, 2], tv),
-        CO2outgas=_ch("CO2 off-gas", "%", st[:, 27], tv),
-        CO2_d=_ch("Dissolved CO2", "mg/L", st[:, 28], tv),
+        O2=_ch("O2 off-gas", "%", st[:, SI.O2], tv),
+        CO2outgas=_ch("CO2 off-gas", "%", st[:, SI.CO2outgas], tv),
+        CO2_d=_ch("Dissolved CO2", "mg/L", st[:, SI.CO2_d], tv),
         OUR=_ch("Oxygen uptake rate", "g/min", OUR, tv),
         CER=_ch("Carbon evolution rate", "g/h", CER, tv),
         # Additional states
-        PAA=_ch("PAA concentration", "mg/L", st[:, 29], tv),
-        NH3=_ch("Nitrogen concentration", "mg/L", st[:, 30], tv),
-        mu_P_calc=_ch("Penicillin growth rate", "1/h", st[:, 31], tv),
-        mu_X_calc=_ch("Biomass growth rate", "1/h", st[:, 32], tv),
+        PAA=_ch("PAA concentration", "mg/L", st[:, SI.PAA], tv),
+        NH3=_ch("Nitrogen concentration", "mg/L", st[:, SI.NH3], tv),
+        mu_P_calc=_ch("Penicillin growth rate", "1/h", st[:, SI.mu_P_calc], tv),
+        mu_X_calc=_ch("Biomass growth rate", "1/h", st[:, SI.mu_X_calc], tv),
         # Reference channels
-        Fault_ref=_ch("Fault reference", "-", ctrl[:, 12], tv),
+        Fault_ref=_ch("Fault reference", "-", ctrl[:, CI.fault_ref], tv),
         Control_ref=_ch("Control reference", "-", np.full(N, float(ctrl_flags.PRBS)), tv),
         Batch_ref=_ch("Batch reference", "-", np.full(N, float(ctrl_flags.Batch_Num)), tv),
         # Offline measurements
@@ -552,14 +557,14 @@ def prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances):
     recipes = precompute_all_recipes(N)
     faults  = precompute_fault_arrays(N, ctrl_flags.Faults)
 
-    _dist_names = ["distMuP", "distMuX", "distcs", "distcoil", "distabc", "distPAA", "distTcin", "distO_2in"]
+    dist_names = list(DisturbanceArrays._fields)
     if disturbances is not None:
         dist_xs = {
             name: jnp.asarray(getattr(disturbances, name)[1:N + 1])
-            for name in _dist_names
+            for name in dist_names
         }
     else:
-        dist_xs = {name: jnp.zeros(N) for name in _dist_names}
+        dist_xs = {name: jnp.zeros(N) for name in dist_names}
 
     t_all    = jnp.arange(0, T + h, h)
     t_starts = t_all[:N]
@@ -656,9 +661,11 @@ def indpensim(
 
 def compute_batch_statistics(batch: BatchData, h: float) -> BatchStatistics:
     """Compute batch production statistics."""
-    P_harvested_during = float(jnp.sum(batch.Fremoved.y * batch.P.y) * h)
+    # Fremoved is stored as negative (outflow convention from MATLAB).
+    # Negate to get the positive mass of penicillin removed from the vessel.
+    P_harvested_during = float(-jnp.sum(batch.Fremoved.y * batch.P.y) * h)
     P_end = float(batch.V.y[-1] * batch.P.y[-1])
-    P_total = P_end - P_harvested_during
+    P_total = P_end + P_harvested_during
     batch_length = float(batch.V.t[-1])
     return BatchStatistics(
         penicillin_harvested_during_batch=P_harvested_during,
