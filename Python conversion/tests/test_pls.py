@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from indpensim.analytics.pls import _paa_bands
+from indpensim.analytics.pls import _paa_bands, load_pls_coefficients
 
 
 class TestPaaBands:
@@ -23,3 +23,19 @@ class TestPaaBands:
         x = jnp.arange(2199, dtype=jnp.float64)
         out = _paa_bands(x)
         assert out.shape == (212,)
+
+
+class TestPlsCoefficients:
+    def test_shape_is_212(self):
+        b = load_pls_coefficients()
+        assert b.shape == (212,)
+
+    def test_dtype_is_float64(self):
+        b = load_pls_coefficients()
+        assert b.dtype == jnp.float64
+
+    def test_matches_fixture_on_disk(self):
+        b_loaded = np.asarray(load_pls_coefficients())
+        disk = np.load(Path(__file__).parents[1] / "indpensim" / "analytics"
+                       / "data" / "paa_pls_coeffs.npy")
+        np.testing.assert_array_equal(b_loaded, disk)
