@@ -5,6 +5,15 @@ Design spec: docs/superpowers/specs/2026-04-20-raman-pls-port-design.md
 from __future__ import annotations
 from pathlib import Path
 
+__all__ = [
+    "WAVENUMBER_MAX",
+    "load_reference_spectrum",
+    "raman_step_noise_free",
+    "_smooth_matlab",
+    "_noise_step",
+    "raman_step",
+]
+
 import jax.numpy as jnp
 import jax.random as jr
 from jaxtyping import Array, Float
