@@ -199,3 +199,55 @@ class TestFullBatchOracleParity:
         oct_top  = np.argsort(oct_spec)[-5:]
         matches = sum(any(abs(a - b) <= 3 for b in oct_top) for a in py_top)
         assert matches >= 3, f"only {matches}/5 top peaks match Octave"
+
+
+class TestFullBatchOracleParityMatlab:
+    """Strict full-batch PAA_pred parity against a MATLAB-generated oracle.
+
+    This is the plan's original cycle-15 bar (p95 < 5% over the full
+    post-gate trajectory). It is NOT runnable in our CI because we do not
+    have MATLAB; regenerating the strict oracle requires:
+
+        1. In MATLAB, from the repo root:
+             run('Python conversion/scripts/matlab_oracle_raman.m')
+        2. cd "Python conversion"
+           python scripts/extract_matlab_oracle.py
+
+    That produces tests/fixtures/oracle_raman_paa_matlab.npz, which
+    activates this test class. The MATLAB-generated oracle uses the same
+    ode45 solver family as JAX's dopri5 and shares MATLAB's randn/rand
+    sequence with the IndPenSim reference implementation — both of which
+    the Octave regeneration cannot reproduce, which is why the Octave
+    version above is relaxed to an 8% early-batch bound.
+    """
+
+    @pytest.fixture(scope="class")
+    def oracle(self):
+        fx = Path(__file__).parent / "fixtures" / "oracle_raman_paa_matlab.npz"
+        if not fx.exists():
+            pytest.skip(
+                "MATLAB oracle fixture not present. See class docstring for the "
+                "two-step regeneration workflow (requires MATLAB + Curve Fitting "
+                "Toolbox)."
+            )
+        return np.load(fx)
+
+    @pytest.fixture(scope="class")
+    def py_batch(self):
+        cfg = SimulationConfig(
+            batch_number=1, batch_length=230.0, sampling_time=0.2,
+            seed=0, control_strategy="recipe", faults=0,
+            disturbances_enabled=False, raman_enabled=True,
+        )
+        return run_batch(cfg)
+
+    def test_paa_pred_full_batch_within_5pct(self, oracle, py_batch):
+        paa_py  = np.asarray(py_batch.data.PAA_pred.y)
+        paa_mat = np.asarray(oracle["paa_pred"]).ravel()
+        n = min(len(paa_py), len(paa_mat))
+        paa_py, paa_mat = paa_py[:n], paa_mat[:n]
+        mask = (paa_py != 0) & (paa_mat != 0)
+        assert mask.sum() > 800, "expected most of the post-gate batch to overlap"
+        rel_err = np.abs(paa_py[mask] - paa_mat[mask]) / (np.abs(paa_mat[mask]) + 1e-8)
+        p95 = float(np.percentile(rel_err, 95))
+        assert p95 < 0.05, f"p95 relative error {p95:.3f} exceeds 5%"
