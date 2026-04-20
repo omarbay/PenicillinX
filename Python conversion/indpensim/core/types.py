@@ -307,7 +307,7 @@ class Channel(eqx.Module):
     y_unit: str
     t_unit: str = "h"
     t: Float[Array, "N"] = None
-    y: Float[Array, "N"] = None
+    y: Float[Array, "..."] = None
     
     @classmethod
     def create(
@@ -316,14 +316,20 @@ class Channel(eqx.Module):
         y_unit: str,
         n_samples: int,
         t_unit: str = "h",
+        n_features: int | None = None,
     ) -> "Channel":
-        """Create empty channel with preallocated arrays."""
+        """Create empty channel with preallocated arrays.
+
+        If n_features is given, y is allocated as shape (n_samples, n_features)
+        for vector-valued channels (e.g. Raman spectra).
+        """
+        y_shape = (n_samples,) if n_features is None else (n_samples, n_features)
         return cls(
             name=name,
             y_unit=y_unit,
             t_unit=t_unit,
             t=jnp.zeros(n_samples),
-            y=jnp.zeros(n_samples),
+            y=jnp.zeros(y_shape),
         )
 
 
@@ -423,7 +429,11 @@ class BatchData(eqx.Module):
     PAA_offline: Channel
     NH3_offline: Channel
     Viscosity_offline: Channel
-    
+
+    # Raman analytics channels (zero-filled when raman_enabled=False)
+    Raman_Spec: Channel = None
+    PAA_pred: Channel = None
+
     @classmethod
     def create(cls, h: float, T: float) -> "BatchData":
         """Create batch structure with preallocated channels.
@@ -512,6 +522,10 @@ class BatchData(eqx.Module):
             PAA_offline=ch("Offline PAA", "mg/L"),
             NH3_offline=ch("Offline NH3", "mg/L"),
             Viscosity_offline=ch("Offline viscosity", "cP"),
+
+            # Raman analytics
+            Raman_Spec=Channel.create("Raman spectrum", "intensity", n_samples, n_features=2200),
+            PAA_pred=ch("Predicted PAA (PLS)", "mg/L"),
         )
 
 
