@@ -60,6 +60,13 @@ def convert_octave_to_npz() -> None:
         spec_4=d["spec_4"].ravel(),
         k_values=d["k_values"].ravel(),
     )
+
+    d = sio.loadmat(str(fx / "pls_step_fixture.mat"))
+    np.savez(
+        fx / "pls_step_fixture.npz",
+        input_spec=d["input_spec"].ravel(),
+        paa_pred_scalar=float(np.asarray(d["paa_pred_scalar"]).ravel()[0]),
+    )
     print("wrote *.npz fixtures")
 
 

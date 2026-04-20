@@ -89,4 +89,20 @@ end
 save('-v7', 'tests/fixtures/raman_noise_free.mat', ...
      'spec_1', 'spec_2', 'spec_3', 'spec_4', 'k_values');
 
-disp('wrote tests/fixtures/{smooth,savgol,raman_noise_free}_fixture.mat');
+% ==========================================================
+% Fixture D:  pls_step reference — Substrate_prediction.m
+% on one of the noise-free spectra from Fixture C.
+% ==========================================================
+load(fullfile('..', 'IndPenSim_V2.01', 'PAA_PLS_model.mat'));
+No_LV = 4;
+input_spec = spec_2;   % reuse noise-free spectrum at state 2 (k=200)
+
+sg      = sgolayfilt(input_spec, 2, 5);
+sg_diff = diff(sg);
+peaks   = sg_diff([350:500 800:860]);
+paa_pred_scalar = peaks' * b(No_LV, :)';
+
+save('-v7', 'tests/fixtures/pls_step_fixture.mat', ...
+     'input_spec', 'paa_pred_scalar');
+
+disp('wrote tests/fixtures/{smooth,savgol,raman_noise_free,pls_step}_fixture.mat');
