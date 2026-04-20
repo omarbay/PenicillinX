@@ -49,3 +49,28 @@ class TestGaussianPeak:
         # 10 std devs away should be ~0
         assert peak[0] < 1e-10
         assert peak[-1] < 1e-10
+
+
+from indpensim.analytics.raman import load_reference_spectrum
+
+
+class TestReferenceSpectrum:
+    def test_shape_is_2200(self):
+        ref = load_reference_spectrum()
+        assert ref.shape == (2200,)
+
+    def test_dtype_is_float(self):
+        ref = load_reference_spectrum()
+        assert ref.dtype == jnp.float64
+
+    def test_all_finite(self):
+        ref = load_reference_spectrum()
+        assert bool(jnp.all(jnp.isfinite(ref)))
+
+    def test_matches_file_on_disk(self):
+        """Loader must return bit-identical contents to the .npy fixture."""
+        from pathlib import Path
+        ref = np.asarray(load_reference_spectrum())
+        disk = np.load(Path(__file__).parents[1] / "indpensim" / "analytics"
+                       / "data" / "reference_spectra.npy")
+        np.testing.assert_array_equal(ref, disk)

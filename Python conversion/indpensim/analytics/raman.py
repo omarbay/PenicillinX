@@ -42,3 +42,13 @@ def _gaussian_peak(
     std = width / 2.0
     prefactor = scale / (std * jnp.sqrt(2.0 * jnp.pi))
     return prefactor * jnp.exp(-0.5 * ((wavenumbers - center) / std) ** 2)
+
+
+def load_reference_spectrum() -> Float[Array, "2200"]:
+    """Load the baked-in Raman reference spectrum fixture.
+
+    File produced by `scripts/build_fixtures.py` from
+    `IndPenSim_V2.01/reference_Specra.txt` (column 2, first 2200 rows).
+    """
+    arr = np.load(DATA_DIR / "reference_spectra.npy")
+    return jnp.asarray(arr, dtype=jnp.float64)
