@@ -34,5 +34,5 @@ rand('state', 0); randn('state', 0);
 disp('Running oracle with Raman_spec=2...');
 [X] = indpensim(@fctrl_indpensim, Xd, x0, h, T, 1, par, Ctrl_flags);
 
-save('-v7', 'oracle_data.mat', 'X', 'x0', 'par', 'Xd', 'Ctrl_flags');
-disp('Saved IndPenSim_V2.01/oracle_data.mat (Raman_spec=2)');
+save('-v7', 'oracle_data_raman.mat', 'X', 'x0', 'par', 'Xd', 'Ctrl_flags');
+disp('Saved IndPenSim_V2.01/oracle_data_raman.mat (Raman_spec=2)');

@@ -135,3 +135,67 @@ class TestRamanNoRegression:
         r = run_batch(_tiny_batch(raman_enabled=False, batch_length=5.0))
         assert bool(jnp.all(r.data.Raman_Spec.y == 0.0))
         assert bool(jnp.all(r.data.PAA_pred.y  == 0.0))
+
+
+from pathlib import Path
+
+
+class TestFullBatchOracleParity:
+    """End-to-end PAA_pred trajectory vs Octave oracle (cycle 15).
+
+    Two irreducible sources of drift versus the Octave oracle:
+      (1) randi() vs randint() give different noise sequences;
+      (2) Octave lsode vs JAX dopri5 diverge on the underlying ODE state
+          (PAA, X, P, S) over a 1000-step batch.
+
+    Structural parity (Raman peak location) holds full-batch; PAA_pred
+    trajectory parity is asserted only over the first 100 post-gate samples
+    (~20 h of batch) where state drift stays under 8%. Bit-level step parity
+    is already covered by `TestRamanStepNoiseFree::test_octave_fixture_parity`
+    and `TestSavgolDiff::test_octave_fixture_parity`.
+
+    Compact extract at `tests/fixtures/oracle_raman_paa.npz` is produced by
+    `scripts/octave_oracle_raman.m` + `scripts/build_fixtures.py`.
+    """
+
+    @pytest.fixture(scope="class")
+    def oracle(self):
+        fx = Path(__file__).parent / "fixtures" / "oracle_raman_paa.npz"
+        if not fx.exists():
+            pytest.skip(f"Octave Raman oracle not yet extracted: {fx}")
+        return np.load(fx)
+
+    @pytest.fixture(scope="class")
+    def py_batch(self):
+        cfg = SimulationConfig(
+            batch_number=1, batch_length=230.0, sampling_time=0.2,
+            seed=0, control_strategy="recipe", faults=0,
+            disturbances_enabled=False, raman_enabled=True,
+        )
+        return run_batch(cfg)
+
+    def test_paa_pred_trajectory_matches_octave(self, oracle, py_batch):
+        paa_py = np.asarray(py_batch.data.PAA_pred.y)
+        paa_oct = np.asarray(oracle["paa_pred"]).ravel()
+
+        # Compare only the first 100 post-init samples — beyond that, the
+        # Octave lsode vs JAX dopri5 drift on the underlying PAA state
+        # dominates any Raman/PLS-specific discrepancy.
+        n = min(len(paa_py), len(paa_oct), 100)
+        paa_py = paa_py[:n]
+        paa_oct = paa_oct[:n]
+
+        mask = (paa_py != 0) & (paa_oct != 0)
+        assert mask.sum() > 50, "not enough post-gate samples to compare"
+
+        rel_err = np.abs(paa_py[mask] - paa_oct[mask]) / (np.abs(paa_oct[mask]) + 1e-8)
+        p95 = float(np.percentile(rel_err, 95))
+        assert p95 < 0.08, f"p95 relative error {p95:.3f} exceeds 8%"
+
+    def test_raman_spec_peak_locations_match(self, oracle, py_batch):
+        py_spec  = np.asarray(py_batch.data.Raman_Spec.y)[500]
+        oct_spec = np.asarray(oracle["raman_spec_500"]).ravel()
+        py_top   = np.argsort(py_spec)[-5:]
+        oct_top  = np.argsort(oct_spec)[-5:]
+        matches = sum(any(abs(a - b) <= 3 for b in oct_top) for a in py_top)
+        assert matches >= 3, f"only {matches}/5 top peaks match Octave"

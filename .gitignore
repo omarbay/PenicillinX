@@ -11,3 +11,10 @@ README.md
 *.csv
 **/__pycache__
 venv/
+!docs/**/*.md
+
+# Large intermediate .mat files — source of truth is the .npz extracts in
+# Python conversion/tests/fixtures/ (committed).
+IndPenSim_V2.01/oracle_data_raman.mat
+Python conversion/scripts/octave_smoke_input.mat
+Python conversion/tests/fixtures/*.mat
