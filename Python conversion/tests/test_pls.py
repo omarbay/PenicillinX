@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from indpensim.analytics.pls import _paa_bands, load_pls_coefficients, _savgol_filter, _savgol_diff
+from indpensim.analytics.pls import _paa_bands, load_pls_coefficients, _savgol_filter, _savgol_diff, pls_step
 
 
 class TestPaaBands:
@@ -102,3 +102,54 @@ class TestSavgolDiff:
         oracle = np.load(fx)
         out = np.asarray(_savgol_diff(jnp.asarray(oracle["synthetic"])))
         np.testing.assert_allclose(out, oracle["sg_diff"], rtol=1e-10, atol=1e-10)
+
+
+class TestPlsStep:
+    def test_returns_scalar(self):
+        spec = jnp.ones(2200, dtype=jnp.float64)
+        out = pls_step(spec)
+        assert out.shape == ()
+
+    def test_dtype_is_float64(self):
+        spec = jnp.ones(2200, dtype=jnp.float64)
+        out = pls_step(spec)
+        assert out.dtype == jnp.float64
+
+    def test_deterministic(self):
+        """Same input → identical scalar output."""
+        key = jax.random.PRNGKey(0)
+        spec = jax.random.normal(key, (2200,), dtype=jnp.float64)
+        a = float(pls_step(spec))
+        b = float(pls_step(spec))
+        assert a == b
+
+    def test_matches_manual_pipeline(self):
+        """pls_step(spec) == bands(savgol_diff(spec)) · coeffs."""
+        key = jax.random.PRNGKey(1)
+        spec = jax.random.normal(key, (2200,), dtype=jnp.float64)
+        out = float(pls_step(spec))
+        manual = float(jnp.dot(
+            _paa_bands(_savgol_diff(spec)),
+            load_pls_coefficients(),
+        ))
+        assert out == manual
+
+    def test_produces_finite_output_on_raman_step(self):
+        """End-to-end: a synthetic Raman spectrum must yield a finite PAA_pred."""
+        from indpensim.analytics.raman import raman_step_noise_free
+        spec = raman_step_noise_free(
+            P=5.0, X=30.0, viscosity=50.0, S=0.5, PAA=1200.0, k=200, h=0.2, T=230.0,
+        )
+        out = float(pls_step(spec))
+        assert np.isfinite(out)
+
+    def test_octave_fixture_parity(self):
+        """Skipped until Octave fixture is generated."""
+        fx = Path(__file__).parent / "fixtures" / "pls_step_fixture.npz"
+        if not fx.exists():
+            pytest.skip(f"Octave fixture not yet generated: {fx}")
+        data = np.load(fx)
+        spec = jnp.asarray(data["input_spec"])
+        expected = float(data["paa_pred_scalar"])
+        out = float(pls_step(spec))
+        np.testing.assert_allclose(out, expected, rtol=1e-8, atol=1e-8)

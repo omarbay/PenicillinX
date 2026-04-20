@@ -76,3 +76,18 @@ def load_pls_coefficients() -> Float[Array, "212"]:
     """
     arr = np.load(DATA_DIR / "paa_pls_coeffs.npy")
     return jnp.asarray(arr, dtype=jnp.float64)
+
+
+def pls_step(spectrum: Float[Array, "2200"]) -> Float[Array, ""]:
+    """PLS PAA-concentration prediction from a Raman spectrum (scalar output).
+
+    Pipeline (Substrate_prediction.m lines 7-12):
+      1. Savitzky-Golay filter (polyorder 2, window 5)
+      2. First finite difference
+      3. Extract bands [349:500] ∪ [799:860]  (length 212)
+      4. Dot product with 4-LV PLS coefficients b[4,:]
+    """
+    diffed = _savgol_diff(spectrum)
+    bands  = _paa_bands(diffed)
+    b      = load_pls_coefficients()
+    return jnp.dot(bands, b)
