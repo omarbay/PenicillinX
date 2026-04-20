@@ -36,7 +36,35 @@ def build_pls_coefficients() -> None:
     np.save(OUT_DIR / "paa_pls_coeffs.npy", coeffs)
     print(f"wrote paa_pls_coeffs.npy shape={coeffs.shape}")
 
+def convert_octave_to_npz() -> None:
+    """Convert Octave-generated .mat fixtures to .npz for test consumption."""
+    fx = REPO_ROOT / "Python conversion" / "tests" / "fixtures"
+
+    d = sio.loadmat(str(fx / "smooth_fixture.mat"))
+    np.savez(fx / "smooth_fixture.npz", walk=d["walk"].ravel(), smoothed=d["smoothed"].ravel())
+
+    d = sio.loadmat(str(fx / "savgol_fixture.mat"))
+    np.savez(
+        fx / "savgol_fixture.npz",
+        synthetic=d["synthetic"].ravel(),
+        sg_filtered=d["sg_filtered"].ravel(),
+        sg_diff=d["sg_diff"].ravel(),
+    )
+
+    d = sio.loadmat(str(fx / "raman_noise_free.mat"))
+    np.savez(
+        fx / "raman_noise_free.npz",
+        spec_1=d["spec_1"].ravel(),
+        spec_2=d["spec_2"].ravel(),
+        spec_3=d["spec_3"].ravel(),
+        spec_4=d["spec_4"].ravel(),
+        k_values=d["k_values"].ravel(),
+    )
+    print("wrote *.npz fixtures")
+
+
 if __name__ == "__main__":
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     build_reference_spectrum()
     build_pls_coefficients()
+    convert_octave_to_npz()

@@ -44,13 +44,16 @@ def _gaussian_peak(
     Matches the per-peak inner loop in Raman_Sim.m (e.g. lines 95-97):
         (std*sqrt(2*pi))^-1 * exp(-0.5*((x - mean)/std)^2)
 
-    MATLAB's explicit truncation window (peak_width*2, etc.) is irrelevant here
-    because values > ~6*std are << 1e-15; vectorizing across all wavenumbers is
-    equivalent to machine precision.
+    Also reproduces MATLAB's explicit truncation window of ±2*width around the
+    center. For narrow peaks (e.g. width=60 ⇒ truncation at ±4σ) the Gaussian
+    tails are still ~1e-4 of peak height, so truncation is NOT machine-precision
+    irrelevant; we must match MATLAB bit-for-bit.
     """
     std = width / 2.0
     prefactor = scale / (std * jnp.sqrt(2.0 * jnp.pi))
-    return prefactor * jnp.exp(-0.5 * ((wavenumbers - center) / std) ** 2)
+    raw = prefactor * jnp.exp(-0.5 * ((wavenumbers - center) / std) ** 2)
+    in_window = jnp.abs(wavenumbers - center) <= 2.0 * width
+    return jnp.where(in_window, raw, 0.0)
 
 
 def load_reference_spectrum() -> Float[Array, "2200"]:
