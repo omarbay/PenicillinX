@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from indpensim.analytics.raman import _baseline, WAVENUMBER_MAX
+from indpensim.analytics.raman import _baseline, _gaussian_peak, WAVENUMBER_MAX
 
 
 class TestBaseline:
@@ -22,3 +22,30 @@ class TestBaseline:
         np.testing.assert_allclose(
             out, [np.exp(1/1100)-0.5, np.exp(1)-0.5, np.exp(2)-0.5], rtol=1e-12
         )
+
+
+class TestGaussianPeak:
+    @pytest.mark.parametrize("center,width,scale", [
+        (219.0, 70.0, 1.0),
+        (639.0, 20.0, 1.0/4.3),
+        (1053.0, 100.0, 1.0),
+    ])
+    def test_peak_shape(self, center, width, scale):
+        w = jnp.arange(1, WAVENUMBER_MAX + 1, dtype=jnp.float64)
+        peak = np.asarray(_gaussian_peak(w, center, width, scale))
+
+        # Argmax should be at wavenumber == center (index center-1 in 0-indexed array)
+        assert peak.argmax() == int(center - 1), \
+            f"peak argmax {peak.argmax()} != center-1 {int(center - 1)}"
+
+        # Peak height analytical: scale / (std * sqrt(2*pi)), std = width/2
+        std = width / 2.0
+        expected_height = scale / (std * np.sqrt(2 * np.pi))
+        np.testing.assert_allclose(peak.max(), expected_height, rtol=1e-12)
+
+    def test_peak_is_zero_far_from_center(self):
+        w = jnp.arange(1, WAVENUMBER_MAX + 1, dtype=jnp.float64)
+        peak = np.asarray(_gaussian_peak(w, center=219.0, width=70.0, scale=1.0))
+        # 10 std devs away should be ~0
+        assert peak[0] < 1e-10
+        assert peak[-1] < 1e-10

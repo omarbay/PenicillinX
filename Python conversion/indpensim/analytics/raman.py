@@ -22,3 +22,23 @@ def _baseline(wavenumbers: Float[Array, "N"]) -> Float[Array, "N"]:
     With N=2200 this simplifies to  exp(j/1100) - 0.5.
     """
     return jnp.exp(wavenumbers / 1100.0) - 0.5
+
+
+def _gaussian_peak(
+    wavenumbers: Float[Array, "N"],
+    center: float,
+    width: float,
+    scale: float = 1.0,
+) -> Float[Array, "N"]:
+    """Unit-normalized Gaussian peak centered at `center` with stdev = width/2.
+
+    Matches the per-peak inner loop in Raman_Sim.m (e.g. lines 95-97):
+        (std*sqrt(2*pi))^-1 * exp(-0.5*((x - mean)/std)^2)
+
+    MATLAB's explicit truncation window (peak_width*2, etc.) is irrelevant here
+    because values > ~6*std are << 1e-15; vectorizing across all wavenumbers is
+    equivalent to machine precision.
+    """
+    std = width / 2.0
+    prefactor = scale / (std * jnp.sqrt(2.0 * jnp.pi))
+    return prefactor * jnp.exp(-0.5 * ((wavenumbers - center) / std) ** 2)
