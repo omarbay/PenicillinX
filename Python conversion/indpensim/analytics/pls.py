@@ -13,6 +13,51 @@ from jaxtyping import Array, Float
 DATA_DIR = Path(__file__).parent / "data"
 
 
+# --------------------------------------------------------------------------
+# Savitzky-Golay primitives (port of MATLAB sgolayfilt(x, 2, 5)).
+#
+# Analytical SG coefficients for polyorder=2, window_length=5:
+#   - Interior: central row of the SG convolution matrix
+#   - Edges:    first two / last two rows of the SG matrix applied to the
+#               first / last 5 samples. This matches MATLAB / scipy
+#               `mode="interp"` behavior (polynomial extrapolation at boundaries).
+# --------------------------------------------------------------------------
+_SG_COEFFS_CENTER = jnp.array([-3.0, 12.0, 17.0, 12.0, -3.0]) / 35.0
+
+_SG_EDGE_0 = jnp.array([31.0,  9.0, -3.0, -5.0,  3.0]) / 35.0
+_SG_EDGE_1 = jnp.array([ 9.0, 13.0, 12.0,  6.0, -5.0]) / 35.0
+_SG_EDGE_M = jnp.array([-5.0,  6.0, 12.0, 13.0,  9.0]) / 35.0
+_SG_EDGE_N = jnp.array([ 3.0, -5.0, -3.0,  9.0, 31.0]) / 35.0
+
+
+def _savgol_filter(x: Float[Array, "N"]) -> Float[Array, "N"]:
+    """Savitzky-Golay filter, polyorder=2, frame=5. Matches MATLAB sgolayfilt(x, 2, 5)
+    and scipy.signal.savgol_filter(x, 5, 2, mode="interp").
+
+    Interior points: valid 5-point convolution.
+    Boundary points (first 2 and last 2): dedicated SG boundary rows applied to the
+    first 5 and last 5 samples respectively.
+    """
+    # Interior: valid convolution, length N-4
+    interior = jnp.convolve(x, _SG_COEFFS_CENTER[::-1], mode="valid")
+
+    edge_0 = jnp.dot(_SG_EDGE_0, x[:5])
+    edge_1 = jnp.dot(_SG_EDGE_1, x[:5])
+    edge_m = jnp.dot(_SG_EDGE_M, x[-5:])
+    edge_n = jnp.dot(_SG_EDGE_N, x[-5:])
+
+    return jnp.concatenate([
+        jnp.array([edge_0, edge_1]),
+        interior,
+        jnp.array([edge_m, edge_n]),
+    ])
+
+
+def _savgol_diff(spectrum: Float[Array, "N"]) -> Float[Array, "N_minus_1"]:
+    """Substrate_prediction.m lines 7-9:  sgolayfilt(spec, 2, 5) then diff."""
+    return jnp.diff(_savgol_filter(spectrum))
+
+
 # MATLAB Substrate_prediction.m line 10: indices [350:500 800:860] (1-indexed, inclusive)
 _BAND_A = slice(349, 500)   # length 151
 _BAND_B = slice(799, 860)   # length 61
