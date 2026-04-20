@@ -31,7 +31,6 @@ from indpensim.disturbances.generator import DisturbanceArrays
 from indpensim.control.pid import pid_controller
 from indpensim.control.sbc import get_sbc_inputs, DEFAULT_RECIPES
 from indpensim.control.faults import apply_faults
-from indpensim.analytics.raman import RamanModel
 from indpensim.constants import (
     ODE_SUBSTEPS,
     PH_DEADBAND,

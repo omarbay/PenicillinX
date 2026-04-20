@@ -15,10 +15,6 @@ import numpy as np
 WAVENUMBER_MAX = 2200
 DATA_DIR = Path(__file__).parent / "data"
 
-# Stub — keeps simulation.py import alive while full port is in progress.
-class RamanModel(eqx.Module):
-    pass
-
 
 def _baseline(wavenumbers: Float[Array, "N"]) -> Float[Array, "N"]:
     """Raman_Sim.m lines 10-11:  Intensity_shift1(j) = exp(j/(N*0.5)) - 0.5.
