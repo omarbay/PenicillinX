@@ -13,10 +13,101 @@ Maps directly to MATLAB structures:
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from enum import IntEnum
+from typing import Any, NamedTuple, Optional
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 import equinox as eqx
+
+
+class StateIndex(IntEnum):
+    """Named indices into the flat 33-element ODE state array.
+
+    Using this enum instead of raw integer literals means that adding or
+    reordering a state variable only requires changing the enum and
+    ``_STATE_ORDER`` below — all other code that uses ``StateIndex`` is
+    automatically correct.
+
+    Mapping mirrors MATLAB Y(1:33) in indpensim_ode.m (1-indexed there,
+    0-indexed here).
+    """
+    S = 0
+    DO2 = 1
+    O2 = 2
+    P = 3
+    V = 4
+    Wt = 5
+    pH_H = 6
+    T = 7
+    Q = 8
+    viscosity = 9
+    culture_age = 10
+    a0 = 11
+    a1 = 12
+    a3 = 13
+    a4 = 14
+    # n[0]-n[9] occupy indices 15-24
+    n0 = 15
+    n1 = 16
+    n2 = 17
+    n3 = 18
+    n4 = 19
+    n5 = 20
+    n6 = 21
+    n7 = 22
+    n8 = 23
+    n9 = 24
+    nm = 25
+    phi0 = 26
+    CO2outgas = 27
+    CO2_d = 28
+    PAA = 29
+    NH3 = 30
+    mu_P_calc = 31
+    mu_X_calc = 32
+
+
+# Canonical field ordering for to_array() / from_array().
+# Each entry is either a scalar field name (str) or a (field_name, size) tuple
+# for array-valued fields.  to_array() and from_array() are both derived from
+# this sequence, so reordering state variables only requires editing this tuple.
+_STATE_FIELDS: tuple = (
+    "S", "DO2", "O2", "P", "V", "Wt",
+    "pH_H", "T", "Q", "viscosity", "culture_age",
+    "a0", "a1", "a3", "a4",
+    ("n", 10),  # vacuole densities: 10-element sub-array at indices 15-24
+    "nm", "phi0",
+    "CO2outgas", "CO2_d", "PAA", "NH3",
+    "mu_P_calc", "mu_X_calc",
+)
+
+
+class ControlOutputIndex(IntEnum):
+    """Named indices into the 13-element control output slice of each scan row.
+
+    The scan body packs its output as:
+        [state (0:33) | control (33:46)]
+
+    where the control slice has this layout.  Using named indices here
+    instead of raw literals in ``assemble_batch_data`` makes the pack/unpack
+    contract explicit and prevents silent breakage if the order changes.
+
+    The trailing ``fault_ref`` column (index 12) is a scalar flag, not a
+    manipulated variable, but is included so the full control slice is covered.
+    """
+    Fg         = 0
+    RPM        = 1
+    Fs         = 2
+    Foil       = 3
+    Fa         = 4
+    Fb         = 5
+    Fc         = 6
+    Fh         = 7
+    Fw         = 8
+    Fpaa       = 9
+    pressure   = 10
+    F_discharge = 11
+    fault_ref  = 12
 
 
 class InitialConditions(eqx.Module):
@@ -65,6 +156,41 @@ class InitialConditions(eqx.Module):
     NH3: float = 1700.0
     mux: float = 0.41
     mup: float = 0.041
+
+    def validate(self) -> None:
+        """Raise ValueError if any field is physically impossible.
+
+        Called before constructing a SimulationState so that bad inputs
+        produce a clear error at construction time rather than a cryptic
+        NaN deep inside the ODE.
+        """
+        errors: list[str] = []
+        if self.S < 0:
+            errors.append(f"S (substrate) must be >= 0, got {self.S}")
+        if self.DO2 < 0:
+            errors.append(f"DO2 must be >= 0, got {self.DO2}")
+        if self.X < 0:
+            errors.append(f"X (biomass) must be >= 0, got {self.X}")
+        if self.P < 0:
+            errors.append(f"P (penicillin) must be >= 0, got {self.P}")
+        if self.V <= 0:
+            errors.append(f"V (volume) must be > 0, got {self.V}")
+        if not (0.0 < self.pH < 14.0):
+            errors.append(f"pH must be in (0, 14), got {self.pH}")
+        if not (250.0 <= self.T <= 400.0):
+            errors.append(f"T (temperature) must be in [250, 400] K, got {self.T}")
+        if self.PAA < 0:
+            errors.append(f"PAA must be >= 0, got {self.PAA}")
+        if self.NH3 < 0:
+            errors.append(f"NH3 must be >= 0, got {self.NH3}")
+        if self.mux <= 0:
+            errors.append(f"mux must be > 0, got {self.mux}")
+        if self.mup <= 0:
+            errors.append(f"mup must be > 0, got {self.mup}")
+        if errors:
+            raise ValueError(
+                "Invalid InitialConditions:\n" + "\n".join(f"  • {e}" for e in errors)
+            )
 
 
 class ControlFlags(eqx.Module):
@@ -206,37 +332,34 @@ class SimulationState(eqx.Module):
     def to_array(self) -> Float[Array, "33"]:
         """Convert state to flat array for ODE solver.
 
-        Order matches MATLAB Y(1:33).
+        Order is determined by _STATE_FIELDS. Matches MATLAB Y(1:33).
         """
-        return jnp.concatenate([
-            jnp.array([
-                self.S, self.DO2, self.O2, self.P, self.V, self.Wt,
-                self.pH_H, self.T, self.Q, self.viscosity, self.culture_age,
-                self.a0, self.a1, self.a3, self.a4,
-            ]),
-            self.n,  # indices 15-24
-            jnp.array([
-                self.nm, self.phi0,
-                self.CO2outgas, self.CO2_d, self.PAA, self.NH3,
-                self.mu_P_calc, self.mu_X_calc,
-            ]),
-        ])
-    
+        parts = []
+        for entry in _STATE_FIELDS:
+            if isinstance(entry, tuple):
+                name, _ = entry
+                parts.append(getattr(self, name))
+            else:
+                parts.append(jnp.array([getattr(self, entry)]))
+        return jnp.concatenate(parts)
+
     @classmethod
     def from_array(cls, y: Float[Array, "33"]) -> "SimulationState":
         """Create state from flat array.
-        
-        Inverse of to_array().
+
+        Inverse of to_array(). Order is determined by _STATE_FIELDS.
         """
-        return cls(
-            S=y[0], DO2=y[1], O2=y[2], P=y[3], V=y[4], Wt=y[5],
-            pH_H=y[6], T=y[7], Q=y[8], viscosity=y[9], culture_age=y[10],
-            a0=y[11], a1=y[12], a3=y[13], a4=y[14],
-            n=y[15:25],
-            nm=y[25], phi0=y[26],
-            CO2outgas=y[27], CO2_d=y[28], PAA=y[29], NH3=y[30],
-            mu_P_calc=y[31], mu_X_calc=y[32],
-        )
+        kwargs = {}
+        idx = 0
+        for entry in _STATE_FIELDS:
+            if isinstance(entry, tuple):
+                name, size = entry
+                kwargs[name] = y[idx : idx + size]
+                idx += size
+            else:
+                kwargs[entry] = y[idx]
+                idx += 1
+        return cls(**kwargs)
     
     @property
     def pH(self) -> Float[Array, ""]:
@@ -305,9 +428,9 @@ class Channel(eqx.Module):
     
     name: str
     y_unit: str
+    t: Float[Array, "N"]
+    y: Float[Array, "N"]
     t_unit: str = "h"
-    t: Float[Array, "N"] = None
-    y: Float[Array, "N"] = None
     
     @classmethod
     def create(
@@ -423,7 +546,12 @@ class BatchData(eqx.Module):
     PAA_offline: Channel
     NH3_offline: Channel
     Viscosity_offline: Channel
-    
+
+    # Raman spectroscopy: shape [2200, N] when Raman_spec != 0, else None.
+    raman_spectra: Optional[Any] = None
+    # PAA predictions from PLS model: shape [N] when Raman_spec == 2, else None.
+    paa_predictions: Optional[Any] = None
+
     @classmethod
     def create(cls, h: float, T: float) -> "BatchData":
         """Create batch structure with preallocated channels.
@@ -517,10 +645,10 @@ class BatchData(eqx.Module):
 
 class BatchStatistics(NamedTuple):
     """Batch production statistics.
-    
+
     Maps to MATLAB Xref.Stats in indpensim_run.m (lines 194-197).
     """
-    
+
     penicillin_harvested_during_batch: float
     penicillin_harvested_end_of_batch: float
     penicillin_yield_total: float

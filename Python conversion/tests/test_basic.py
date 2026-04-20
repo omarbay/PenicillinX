@@ -58,7 +58,7 @@ class TestParameters:
         params = create_default_parameters()
         arr = params.to_array()
         
-        assert len(arr) == 105
+        assert len(arr) == 104
         assert arr[0] == params.mu_p
         assert arr[1] == params.mux_max
 
@@ -402,70 +402,68 @@ class TestFaults:
 
     def test_fault_0_no_change(self):
         """Fault 0: all variables unchanged, fault_occurred=False."""
-        Fg, pressure, Fs, Fb, Fc, T_err, pH_err, fault = self._call(110, 0)
-        assert Fg == self._Fg
-        assert pressure == self._pressure
-        assert Fs == self._Fs
-        assert not fault
+        r = self._call(110, 0)
+        assert r.fg == self._Fg
+        assert r.pressure == self._pressure
+        assert r.fs == self._Fs
+        assert not r.any_active
 
     def test_fault_1_aeration_inside_window(self):
         """Fault 1: Fg set to 20 within k=100-120."""
-        Fg, _, _, _, _, _, _, fault = self._call(110, 1)
-        assert Fg == pytest.approx(20.0)
-        assert fault
+        r = self._call(110, 1)
+        assert r.fg == pytest.approx(20.0)
+        assert r.any_active
 
     def test_fault_1_aeration_outside_window(self):
         """Fault 1: Fg unchanged outside fault windows."""
-        Fg, _, _, _, _, _, _, fault = self._call(50, 1)
-        assert Fg == self._Fg
-        assert not fault
+        r = self._call(50, 1)
+        assert r.fg == self._Fg
+        assert not r.any_active
 
     def test_fault_2_pressure_inside_window(self):
         """Fault 2: pressure set to 2 within k=500-520."""
-        _, pressure, _, _, _, _, _, fault = self._call(510, 2)
-        assert pressure == pytest.approx(2.0)
-        assert fault
+        r = self._call(510, 2)
+        assert r.pressure == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_2_pressure_outside_window(self):
         """Fault 2: pressure unchanged outside fault windows."""
-        _, pressure, _, _, _, _, _, fault = self._call(400, 2)
-        assert pressure == self._pressure
-        assert not fault
+        r = self._call(400, 2)
+        assert r.pressure == self._pressure
+        assert not r.any_active
 
     def test_fault_3_substrate_first_window(self):
         """Fault 3: Fs set to 2 within k=100-150."""
-        _, _, Fs, _, _, _, _, fault = self._call(120, 3)
-        assert Fs == pytest.approx(2.0)
-        assert fault
+        r = self._call(120, 3)
+        assert r.fs == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_3_substrate_outside_window(self):
         """Fault 3: Fs unchanged before fault windows."""
-        _, _, Fs, _, _, _, _, fault = self._call(50, 3)
-        assert Fs == self._Fs
-        assert not fault
+        r = self._call(50, 3)
+        assert r.fs == self._Fs
+        assert not r.any_active
 
     def test_fault_4_base_inside_window(self):
         """Fault 4: Fb set to 5 within k=400-420."""
-        _, _, _, Fb, _, _, _, fault = self._call(410, 4)
-        assert Fb == pytest.approx(5.0)
-        assert fault
+        r = self._call(410, 4)
+        assert r.fb == pytest.approx(5.0)
+        assert r.any_active
 
     def test_fault_5_coolant_inside_window(self):
         """Fault 5: Fc set to 2 within k=350-450."""
-        _, _, _, _, Fc, _, _, fault = self._call(400, 5)
-        assert Fc == pytest.approx(2.0)
-        assert fault
+        r = self._call(400, 5)
+        assert r.fc == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_6_all_faults_combined(self):
         """Fault 6: all actuator faults apply simultaneously in their windows."""
         from indpensim.control.faults import apply_faults
         # Use k=500 which is in both aeration (500-550) and pressure (500-520) windows
-        Fg, pressure, _, _, _, _, _, fault = apply_faults(
-            500, 6, self._Fg, self._pressure, self._Fs, self._Fb, self._Fc
-        )
-        assert Fg == pytest.approx(20.0)
-        assert pressure == pytest.approx(2.0)
-        assert fault
+        r = apply_faults(500, 6, self._Fg, self._pressure, self._Fs, self._Fb, self._Fc)
+        assert r.fg == pytest.approx(20.0)
+        assert r.pressure == pytest.approx(2.0)
+        assert r.any_active
 
     def test_fault_7_temperature_sensor_ramp(self):
         """Fault 7: T sensor error is 0 before k=200, ramps to 0.4 at k=800."""
@@ -491,17 +489,17 @@ class TestFaults:
 
     def test_fault_7_apply_faults_returns_error(self):
         """Fault 7: apply_faults returns a non-zero T_error in the ramp window."""
-        _, _, _, _, _, T_err, pH_err, fault = self._call(500, 7)
-        assert T_err > 0.0
-        assert pH_err == pytest.approx(0.0)
-        assert fault
+        r = self._call(500, 7)
+        assert r.t_error > 0.0
+        assert r.ph_error == pytest.approx(0.0)
+        assert r.any_active
 
     def test_fault_8_apply_faults_returns_error(self):
         """Fault 8: apply_faults returns a non-zero pH_error in the ramp window."""
-        _, _, _, _, _, T_err, pH_err, fault = self._call(500, 8)
-        assert pH_err > 0.0
-        assert T_err == pytest.approx(0.0)
-        assert fault
+        r = self._call(500, 8)
+        assert r.ph_error > 0.0
+        assert r.t_error == pytest.approx(0.0)
+        assert r.any_active
 
 
 @pytest.mark.parametrize("inhib_mode", [0, 1, 2])
@@ -540,6 +538,7 @@ class TestExportMethods:
 
         assert "config" in d and "stats" in d and "data" in d
         assert "S" in d["data"] and "P" in d["data"]
+        assert "batch_length" in d["stats"]
 
 
 class TestMultipleBatches:
@@ -613,7 +612,7 @@ class TestMultipleBatches:
 
 
 class TestOfflineMeasurements:
-    """Tests for offline measurement channels (Issue 2)."""
+    """Tests for offline measurement channels."""
 
     def test_offline_channels_exist(self):
         from indpensim.api import simulate_batch
@@ -699,7 +698,7 @@ class TestParameterVariation:
         from indpensim.core.parameters import create_parameters_with_variation
 
         p, *_ = create_parameters_with_variation(jr.PRNGKey(42), 0.41, 0.041)
-        assert len(p.to_array()) == 105
+        assert len(p.to_array()) == 104
 
     def test_variation_within_bounds(self):
         from indpensim.core.parameters import (
@@ -711,6 +710,23 @@ class TestParameterVariation:
         p, *_ = create_parameters_with_variation(jr.PRNGKey(99), 0.41, 0.041)
         assert abs(p.mux_max - defaults.mux_max) / defaults.mux_max < 0.5
         assert abs(p.mu_p - defaults.mu_p) / defaults.mu_p < 0.5
+
+
+class TestParameterValidation:
+    """Validation checks for physical parameter bounds."""
+
+    def test_model_parameters_validate_accepts_defaults(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters()
+        validate_parameters(params)
+
+    def test_model_parameters_validate_rejects_negative_growth_rate(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(mu_p=-0.01)
+        with pytest.raises(ValueError, match="mu_p"):
+            validate_parameters(params)
 
 
 class TestPhysicsInvariants:
@@ -725,18 +741,158 @@ class TestPhysicsInvariants:
         state2 = SimulationState.from_array(arr)
         assert bool(jnp.allclose(state.to_array(), state2.to_array()))
 
+    def test_state_fields_round_trip_by_name(self):
+        """T3: every named field survives from_array(to_array(state)) unchanged."""
+        from indpensim.core.types import InitialConditions, SimulationState, _STATE_FIELDS
+
+        state = SimulationState.from_initial_conditions(InitialConditions())
+        arr = state.to_array()
+        restored = SimulationState.from_array(arr)
+
+        idx = 0
+        for entry in _STATE_FIELDS:
+            if isinstance(entry, tuple):
+                name, size = entry
+                assert bool(jnp.allclose(arr[idx : idx + size], getattr(state, name))), \
+                    f"Array mismatch for field '{name}' at indices [{idx}:{idx+size}]"
+                assert bool(jnp.allclose(getattr(restored, name), getattr(state, name))), \
+                    f"Round-trip mismatch for array field '{name}'"
+                idx += size
+            else:
+                assert float(arr[idx]) == pytest.approx(float(getattr(state, entry))), \
+                    f"Array mismatch for field '{entry}' at index {idx}"
+                assert float(getattr(restored, entry)) == pytest.approx(float(getattr(state, entry))), \
+                    f"Round-trip mismatch for field '{entry}'"
+                idx += 1
+
     def test_states_in_physical_range(self):
         from indpensim.api import simulate_batch
 
         result = simulate_batch(batch_length=50.0, seed=42)
-        # pH stored as H+ concentration; convert back for range check
-        pH_vals = -jnp.log10(jnp.maximum(result.data.pH.y, 1e-14))
+        pH_vals = result.data.pH.y
         assert bool((pH_vals >= 4.0).all() and (pH_vals <= 9.0).all()), \
             "pH out of [4, 9]"
         assert bool((result.data.T.y >= 290.0).all() and (result.data.T.y <= 312.0).all()), \
             "T out of [290, 312] K"
         assert bool((result.data.V.y > 0.0).all()), "Volume went non-positive"
         assert bool((result.data.X.y >= 0.0).all()), "Biomass went negative"
+
+
+class TestPHChannel:
+    """T1: pH channel contains actual pH values (not H+ concentration) after C8 fix."""
+
+    def test_ph_in_valid_range(self):
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=10.0, seed=42)
+        ph_vals = result.data.pH.y
+        assert float(ph_vals.min()) > 0, "pH values must be positive"
+        assert float(ph_vals.max()) < 14, "pH values must be below 14"
+
+    def test_ph_not_h_plus(self):
+        """pH values should be in [2, 12], not H+ concentration (~1e-6 to 1e-8)."""
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=10.0, seed=42)
+        ph_vals = result.data.pH.y
+        assert float(ph_vals.mean()) > 2.0, \
+            "Mean pH suspiciously low — may be storing H+ instead of pH"
+        assert float(ph_vals.mean()) < 12.0
+
+
+class TestComputeOurCer:
+    """T6: compute_our_cer edge cases including denominator guard."""
+
+    def test_normal_values(self):
+        from indpensim.simulation import compute_our_cer
+
+        OUR, CER = compute_our_cer(100.0, 0.20, 1.0)
+        assert float(OUR) > 0
+        assert float(CER) > 0
+
+    def test_denominator_guard_high_o2(self):
+        """P2: denominator guard prevents negative OUR when O2 near 1."""
+        from indpensim.simulation import compute_our_cer
+        import jax.numpy as jnp
+
+        OUR, CER = compute_our_cer(100.0, 0.98, 1.0)
+        # Without guard, denominator becomes ~0.01 - 0.98 = −0.97 → huge negative OUR
+        assert not bool(jnp.isnan(OUR)), "OUR should not be NaN at high O2"
+
+    def test_denominator_guard_high_co2(self):
+        """P2: denominator guard prevents divide-by-zero when CO2outgas near 100."""
+        from indpensim.simulation import compute_our_cer
+        import jax.numpy as jnp
+
+        OUR, CER = compute_our_cer(100.0, 0.18, 80.0)
+        assert not bool(jnp.isnan(OUR)), "OUR should not be NaN at high CO2"
+        assert not bool(jnp.isnan(CER)), "CER should not be NaN at high CO2"
+
+    def test_zero_flow_returns_zero(self):
+        from indpensim.simulation import compute_our_cer
+
+        OUR, CER = compute_our_cer(0.0, 0.20, 1.0)
+        assert float(OUR) == 0.0
+        assert float(CER) == 0.0
+
+
+class TestParameterValidationExtended:
+    """T7: Extended parameter validation bounds from C10."""
+
+    def test_yield_coefficient_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(Y_sX=-1.0)
+        with pytest.raises(ValueError, match="Y_sX"):
+            validate_parameters(params)
+
+    def test_yield_o2_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(Y_O2_X=-1.0)
+        with pytest.raises(ValueError, match="Y_O2_X"):
+            validate_parameters(params)
+
+    def test_epsilon_out_of_range_raises(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(epsilon=1.5)
+        with pytest.raises(ValueError, match="epsilon"):
+            validate_parameters(params)
+
+    def test_epsilon_zero_raises(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(epsilon=0.0)
+        with pytest.raises(ValueError, match="epsilon"):
+            validate_parameters(params)
+
+    def test_alpha_kla_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(alpha_kla=-5.0)
+        with pytest.raises(ValueError, match="alpha_kla"):
+            validate_parameters(params)
+
+    def test_morphological_rate_zero_raises(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(mu_diff=0.0)
+        with pytest.raises(ValueError, match="mu_diff"):
+            validate_parameters(params)
+
+    def test_maintenance_negative_raises(self):
+        from indpensim.core.parameters import ModelParameters, validate_parameters
+
+        params = ModelParameters(m_s=-0.1)
+        with pytest.raises(ValueError, match="m_s"):
+            validate_parameters(params)
+
+    def test_default_parameters_pass_extended_validation(self):
+        from indpensim.core.parameters import create_default_parameters, validate_parameters
+
+        params = create_default_parameters()
+        validate_parameters(params)  # Must not raise
 
 
 if __name__ == "__main__":

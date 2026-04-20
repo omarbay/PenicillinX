@@ -6,10 +6,12 @@ from typing import List, Optional
 
 from orchestrator.services import cumulative_harvested_kg, in_reactor_kg, hours_to_steps
 from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._helpers import with_session
 
 
 @mcp.tool()
-def observe_batch(session_id: str) -> dict:
+@with_session
+def observe_batch(session_id: str, _env=None) -> dict:
     """Get current bioreactor sensor readings and recipe defaults.
 
     Returns all observable process variables: substrate (glucose), dissolved
@@ -32,10 +34,9 @@ def observe_batch(session_id: str) -> dict:
     Args:
         session_id: Session ID from start_batch.
     """
-    env = sessions.get(session_id)
-    obs = env.get_observation()
-    recipe = env.get_recipe_defaults()
-    stepper = env._stepper
+    obs = _env.get_observation()
+    recipe = _env.get_recipe_defaults()
+    stepper = _env._stepper
 
     result = {
         "observation": obs.to_dict(),
@@ -118,7 +119,8 @@ def observe_multiple(session_ids: List[str]) -> dict:
 
 
 @mcp.tool()
-def get_batch_summary(session_id: str) -> dict:
+@with_session
+def get_batch_summary(session_id: str, _env=None) -> dict:
     """Get production metrics and yield analysis for the current batch.
 
     Returns key performance indicators:
@@ -131,9 +133,8 @@ def get_batch_summary(session_id: str) -> dict:
     Args:
         session_id: Session ID from start_batch.
     """
-    env = sessions.get(session_id)
-    obs = env.get_observation()
-    df = env.get_history()
+    obs = _env.get_observation()
+    df = _env.get_history()
 
     reactor_kg = in_reactor_kg(obs)
     harvested_kg = cumulative_harvested_kg(df)
@@ -158,12 +159,14 @@ def get_batch_summary(session_id: str) -> dict:
 
 
 @mcp.tool()
+@with_session
 def get_history(
     session_id: str,
     variables: Optional[List[str]] = None,
     from_hour: Optional[float] = None,
     to_hour: Optional[float] = None,
     every_n: int = 1,
+    _env=None,
 ) -> dict:
     """Get historical time series data from the batch.
 
@@ -192,8 +195,7 @@ def get_history(
     Returns:
         Dict with requested time series arrays and metadata.
     """
-    env = sessions.get(session_id)
-    df = env.get_history()
+    df = _env.get_history()
 
     # Time filtering
     if from_hour is not None:
@@ -225,7 +227,8 @@ def get_history(
 
 
 @mcp.tool()
-def get_recipe(session_id: str, at_hour: Optional[float] = None) -> dict:
+@with_session
+def get_recipe(session_id: str, at_hour: Optional[float] = None, _env=None) -> dict:
     """Show the SBC recipe setpoints at the current or specified time.
 
     The SBC (Sequential Batch Control) recipe is the autopilot program
@@ -242,8 +245,7 @@ def get_recipe(session_id: str, at_hour: Optional[float] = None) -> dict:
     Returns:
         Recipe setpoints and current time info.
     """
-    env = sessions.get(session_id)
-    obs = env.get_observation()
+    obs = _env.get_observation()
 
     if at_hour is not None:
         step = hours_to_steps(at_hour)

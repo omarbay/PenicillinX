@@ -38,6 +38,10 @@ class TestCreateStepper:
         assert s.config.batch_length == 50.0
         assert s.config.faults == 3
 
+    def test_invalid_control_strategy_raises(self):
+        with pytest.raises(ValueError, match="Unsupported control_strategy"):
+            create_stepper(seed=42, control_strategy="invalid")
+
     def test_initial_history_has_one_entry(self, stepper):
         assert len(stepper.history) == 1
         assert stepper.history[0]["step"] == 1
@@ -91,6 +95,30 @@ class TestStepSimulation:
     def test_setpoint_override(self, stepper):
         s = step_simulation(stepper, T_setpoint=300.0, pH_setpoint=6.0)
         assert s.k == 2
+
+    def test_uses_configured_solver_tolerances(self):
+        import indpensim.api as api_mod
+
+        cfg = SimulationConfig(batch_length=1.0, seed=42, ode_rtol=5e-4, ode_atol=2e-7)
+        s = create_stepper(config=cfg)
+
+        captured = {}
+        original = api_mod._solve_step_jitted
+
+        def fake_solve_step_jitted(**kwargs):
+            captured["ode_rtol"] = kwargs["ode_rtol"]
+            captured["ode_atol"] = kwargs["ode_atol"]
+            return kwargs["state"]
+
+        try:
+            api_mod._solve_step_jitted = fake_solve_step_jitted
+            s2 = step_simulation(s)
+            assert s2.k == 2
+        finally:
+            api_mod._solve_step_jitted = original
+
+        assert captured["ode_rtol"] == pytest.approx(5e-4)
+        assert captured["ode_atol"] == pytest.approx(2e-7)
 
 
 class TestObservation:

@@ -1,13 +1,10 @@
-*.md
-/Python conversion/indpensim/core/__pycache__
-/Python conversion/indpensim/disturbances/__pycache__
-/Python conversion/tests/__pycache__
-/Python conversion/indpensim/__pycache__
-/Python conversion/indpensim/analytics/__pycache__
-/Python conversion/indpensim/control/__pycache__
-README.md
-/Python conversion/.claude
-/Python conversion/orchestrator/__pycache__
+**/.claude
+CLAUDE.md
 *.csv
+
 **/__pycache__
 venv/
+**/*.egg-info
+**/build
+**/dist
+**/.pytest_cache

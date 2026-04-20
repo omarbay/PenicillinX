@@ -37,7 +37,7 @@ from indpensim.simulation import indpensim
 
 def _load_oracle():
     """Load oracle_data.mat or skip."""
-    oracle_path = Path(__file__).parent.parent.parent / "IndPenSim_V2.01" / "oracle_data.mat"
+    oracle_path = Path(__file__).with_name("oracle_data.mat")
     try:
         return sio.loadmat(str(oracle_path), simplify_cells=True)
     except OSError:
@@ -107,13 +107,17 @@ def _oracle_inputs_at(X_mat, idx):
 
 
 def _oracle_params(oracle_data):
-    """Build ModelParameters from oracle par array."""
+    """Build ModelParameters from oracle par array.
+
+    MATLAB par has 105 elements; par(42) = g was removed from ModelParameters
+    (it's a physical constant covered by GRAVITY in constants.py, not a batch
+    parameter). Skip index 41 so subsequent fields stay aligned.
+    """
     par_mat = oracle_data['par']
+    par_list = list(par_mat)
+    par_list_no_g = par_list[:41] + par_list[42:]  # drop par(42) = g
     param_fields = list(ModelParameters.__dataclass_fields__.keys())
-    param_dict = {}
-    for i, field in enumerate(param_fields):
-        param_dict[field] = float(par_mat[i])
-    return ModelParameters(**param_dict)
+    return ModelParameters(**{field: float(par_list_no_g[i]) for i, field in enumerate(param_fields)})
 
 
 # ---------------------------------------------------------------------------
@@ -391,9 +395,10 @@ class TestSmoke:
             mup=float(x0_mat['mup']),
         )
 
+        par_list = list(par_mat)
+        par_list_no_g = par_list[:41] + par_list[42:]  # drop par(42) = g
         param_fields = list(ModelParameters.__dataclass_fields__.keys())
-        param_dict = {field: float(par_mat[i]) for i, field in enumerate(param_fields)}
-        params = ModelParameters(**param_dict)
+        params = ModelParameters(**{field: float(par_list_no_g[i]) for i, field in enumerate(param_fields)})
 
         ctrl_flags = ControlFlags(
             SBC=int(ctrl_mat['SBC']),

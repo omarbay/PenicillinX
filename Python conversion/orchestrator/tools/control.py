@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Optional
 
-from orchestrator.schemas import Action
 from orchestrator.services import resolve_step_count, drain_reactor
+from orchestrator.schemas import Action
 from orchestrator.services.formatting import step_result
 from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._helpers import build_setpoint_action, with_session
 
 
 @mcp.tool()
+@with_session
 def adjust_feeds(
     session_id: str,
     substrate_rate: Optional[float] = None,
@@ -20,6 +22,7 @@ def adjust_feeds(
     aeration_rate: Optional[float] = None,
     pressure: Optional[float] = None,
     harvest_rate: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Adjust feed rates and advance one time step (12 minutes).
 
@@ -49,26 +52,26 @@ def adjust_feeds(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
-    action = Action(
-        mode="setpoint",
-        fs_feed_rate=substrate_rate,
-        fg_aeration=aeration_rate,
-        foil_rate=oil_rate,
-        fpaa_rate=paa_rate,
-        fw_water=water_rate,
+    action = build_setpoint_action(
+        substrate_rate=substrate_rate,
+        aeration_rate=aeration_rate,
+        oil_rate=oil_rate,
+        paa_rate=paa_rate,
+        water_rate=water_rate,
         pressure=pressure,
-        fremoved=-abs(harvest_rate) if harvest_rate else None,
+        harvest_rate=harvest_rate,
     )
-    obs, reward, done, info = env.step(action)
+    obs, reward, done, info = _env.step(action)
     return step_result(obs, reward, done, info)
 
 
 @mcp.tool()
+@with_session
 def adjust_environment(
     session_id: str,
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Change temperature and/or pH setpoints, then advance one step.
 
@@ -89,17 +92,17 @@ def adjust_environment(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
     action = Action(
         mode="setpoint",
         t_setpoint=temperature_setpoint,
         ph_setpoint=ph_setpoint,
     )
-    obs, reward, done, info = env.step(action)
+    obs, reward, done, info = _env.step(action)
     return step_result(obs, reward, done, info)
 
 
 @mcp.tool()
+@with_session
 def adjust_all(
     session_id: str,
     substrate_rate: Optional[float] = None,
@@ -111,6 +114,7 @@ def adjust_all(
     harvest_rate: Optional[float] = None,
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Set feeds AND environment in a single 12-minute step.
 
@@ -136,24 +140,23 @@ def adjust_all(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
-    action = Action(
-        mode="setpoint",
-        fs_feed_rate=substrate_rate,
-        fg_aeration=aeration_rate,
-        foil_rate=oil_rate,
-        fpaa_rate=paa_rate,
-        fw_water=water_rate,
+    action = build_setpoint_action(
+        substrate_rate=substrate_rate,
+        aeration_rate=aeration_rate,
+        oil_rate=oil_rate,
+        paa_rate=paa_rate,
+        water_rate=water_rate,
         pressure=pressure,
-        fremoved=-abs(harvest_rate) if harvest_rate else None,
+        harvest_rate=harvest_rate,
         t_setpoint=temperature_setpoint,
         ph_setpoint=ph_setpoint,
     )
-    obs, reward, done, info = env.step(action)
+    obs, reward, done, info = _env.step(action)
     return step_result(obs, reward, done, info)
 
 
 @mcp.tool()
+@with_session
 def advance_time(
     session_id: str,
     n_steps: int = 0,
@@ -167,6 +170,7 @@ def advance_time(
     harvest_rate: Optional[float] = None,
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Advance the simulation N steps, optionally holding controls constant.
 
@@ -206,8 +210,7 @@ def advance_time(
     Returns:
         Observation after advancing, delta from start, and time info.
     """
-    env = sessions.get(session_id)
-    prev_obs = env.get_observation()
+    prev_obs = _env.get_observation()
 
     actual_steps = resolve_step_count(n_steps, hours)
 
@@ -224,16 +227,18 @@ def advance_time(
         t_setpoint=temperature_setpoint,
         ph_setpoint=ph_setpoint,
     )
-    obs, reward, done, info = env.step(action)
+    obs, reward, done, info = _env.step(action)
     return step_result(obs, reward, done, info, prev_obs=prev_obs)
 
 
 @mcp.tool()
+@with_session
 def harvest(
     session_id: str,
     rate_L_per_h: float = 0.0,
     persistent: bool = True,
     drain: bool = False,
+    _env=None,
 ) -> dict:
     """Start, adjust, or stop product harvest from the bioreactor.
 
@@ -270,11 +275,9 @@ def harvest(
     Returns:
         Updated observation and reward info.
     """
-    env = sessions.get(session_id)
-
     if drain:
-        prev_obs = env.get_observation()
-        dr = drain_reactor(env)
+        prev_obs = _env.get_observation()
+        dr = drain_reactor(_env)
         result = step_result(dr.obs, dr.reward, dr.done, dr.info, prev_obs=prev_obs)
         result["drain_stopped_at_volume_L"] = dr.final_volume_L
         result["drain_steps_taken"] = dr.steps_taken
@@ -284,14 +287,14 @@ def harvest(
     internal_rate = -abs(rate_L_per_h) if rate_L_per_h > 0 else 0.0
 
     if persistent:
-        current = env._stepper.recipe_overrides or {}
+        current = _env._stepper.recipe_overrides or {}
         if rate_L_per_h > 0:
             current["F_discharge"] = internal_rate
         else:
             current.pop("F_discharge", None)
-        env.set_recipe(current if current else None)
+        _env.set_recipe(current if current else None)
 
-    prev_obs = env.get_observation()
+    prev_obs = _env.get_observation()
     action = Action(mode="setpoint", fremoved=internal_rate)
-    obs, reward, done, info = env.step(action)
+    obs, reward, done, info = _env.step(action)
     return step_result(obs, reward, done, info, prev_obs=prev_obs)

@@ -17,6 +17,8 @@ import jax.numpy as jnp
 import jax.random as jr
 import equinox as eqx
 
+from indpensim.core.types import InitialConditions
+
 
 class ModelParameters(eqx.Module):
     """Complete set of 105 model parameters.
@@ -95,7 +97,7 @@ class ModelParameters(eqx.Module):
     r_imp: float = 0.85           # par(39) Impeller radius [m]
     Po: float = 5.0               # par(40) Power number [-]
     epsilon: float = 0.1          # par(41) Gas holdup fraction [-]
-    g: float = 9.81               # par(42) Gravitational acceleration [m/s²]
+    # par(42) g = 9.81 m/s² — covered by GRAVITY in constants.py; not batch-variable
     R: float = 8.314              # par(43) Gas constant [J/(mol·K)]
     
     # DO2 inhibition thresholds
@@ -193,9 +195,15 @@ class ModelParameters(eqx.Module):
     
     # Heat transfer coefficient
     alpha_1: float = 2451.8       # par(105) Heat transfer coefficient [kJ/m³]
-    
+
     def to_array(self) -> jnp.ndarray:
-        """Convert parameters to flat array matching MATLAB par(1:105)."""
+        """Convert parameters to a flat array of length 104.
+
+        MATLAB's par vector ran from par(1) to par(105), but par(42)
+        (``g``, gravitational acceleration) has been removed as a constant
+        rather than a tuneable parameter, reducing the length by one.
+        The returned array therefore has 104 elements, not 105.
+        """
         return jnp.array([
             self.mu_p, self.mux_max, self.ratio_mu_e_mu_b, self.P_std_dev,
             self.mean_P, self.mu_v, self.mu_a, self.mu_diff, self.beta_1,
@@ -207,7 +215,7 @@ class ModelParameters(eqx.Module):
             self.Y_O2_X, self.Y_O2_P, self.m_O2_X, self.alpha_kla,
             self.a, self.b, self.c, self.d, self.Henrys_c,
             float(self.n_imp), self.r, self.r_imp, self.Po, self.epsilon,
-            self.g, self.R, self.X_crit_DO2, self.P_crit_DO2, self.A_inhib,
+            self.R, self.X_crit_DO2, self.P_crit_DO2, self.A_inhib,
             self.Tf, self.Tw, self.Tcin, self.Th, self.Tair,
             self.C_ps, self.C_pw, self.delta_H_evap, self.U_jacket, self.A_c,
             self.Eg, self.Ed, self.k_g, self.k_d, self.Y_QX,
@@ -225,9 +233,81 @@ class ModelParameters(eqx.Module):
         ])
 
 
+def validate_parameters(params: ModelParameters) -> None:
+    """Validate model parameters against physical bounds.
+
+    Checks that the most critical parameters are positive (where required).
+    Raises ``ValueError`` on the first violated constraint.
+
+    Args:
+        params: Parameters to validate.
+
+    Raises:
+        ValueError: If any parameter violates its physical constraint.
+    """
+    # Specific growth rates must be positive
+    if params.mu_p <= 0:
+        raise ValueError(f"mu_p (penicillin growth rate) must be > 0, got {params.mu_p}")
+    if params.mux_max <= 0:
+        raise ValueError(f"mux_max (biomass growth rate) must be > 0, got {params.mux_max}")
+
+    # Densities must be positive
+    if params.rho_a0 <= 0:
+        raise ValueError(f"rho_a0 (A0 density) must be > 0, got {params.rho_a0}")
+    if params.rho_d <= 0:
+        raise ValueError(f"rho_d (degenerate density) must be > 0, got {params.rho_d}")
+
+    # Temperatures in reference range [250, 400] K
+    for attr in ("Tcin", "Tf", "Tw", "Th", "Tair", "T0", "Tv"):
+        val = float(getattr(params, attr))
+        if not (250.0 <= val <= 400.0):
+            raise ValueError(
+                f"Temperature parameter '{attr}' = {val} K is outside "
+                f"physical range [250, 400] K"
+            )
+
+    # Impeller count must be positive integer
+    if params.n_imp <= 0:
+        raise ValueError(f"n_imp (impeller count) must be > 0, got {params.n_imp}")
+
+    # Saturation constants must be positive
+    for attr in ("K_b", "K_diff", "K_e", "K_v", "K_diff_L"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Saturation constant '{attr}' must be > 0, got {val}")
+
+    # Yield coefficients must be positive
+    for attr in ("Y_sX", "Y_sP", "Y_O2_X", "Y_O2_P", "Y_NX", "Y_NP", "Y_PAA_P", "Y_PAA_X", "Y_QX"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Yield coefficient '{attr}' must be > 0, got {val}")
+
+    # Maintenance rates must be non-negative
+    for attr in ("m_s", "m_O2_X", "m_N", "m_PAA", "m_ph"):
+        val = float(getattr(params, attr))
+        if val < 0:
+            raise ValueError(f"Maintenance rate '{attr}' must be >= 0, got {val}")
+
+    # Positive-rate morphological parameters
+    for attr in ("mu_v", "mu_a", "mu_diff", "ratio_mu_e_mu_b", "alpha_kla"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Rate parameter '{attr}' must be > 0, got {val}")
+
+    # Gas holdup fraction must be in (0, 1)
+    if not (0.0 < params.epsilon < 1.0):
+        raise ValueError(f"epsilon (gas holdup) must be in (0, 1), got {params.epsilon}")
+
+    # Physical geometry must be positive
+    for attr in ("r", "r_imp", "alpha_kla", "Henrys_c"):
+        val = float(getattr(params, attr))
+        if val <= 0:
+            raise ValueError(f"Physical parameter '{attr}' must be > 0, got {val}")
+
+
 def create_default_parameters() -> ModelParameters:
     """Create parameters with default values from MATLAB.
-    
+
     Returns:
         ModelParameters with default values.
     """
@@ -271,19 +351,17 @@ def create_parameters_with_variation(
 
 def create_randomized_initial_conditions(
     key: jr.PRNGKey,
-) -> "InitialConditions":
+) -> InitialConditions:
     """Create initial conditions with random variation.
-    
+
     Matches MATLAB indpensim_run.m lines 77-128.
-    
+
     Args:
         key: JAX random key
-        
+
     Returns:
         InitialConditions with randomized values.
     """
-    from indpensim.core.types import InitialConditions
-    
     keys = jr.split(key, 15)
     
     intial_conds = 0.5 + 0.05 * jr.normal(keys[0])

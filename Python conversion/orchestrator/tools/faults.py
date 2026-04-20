@@ -6,9 +6,12 @@ from typing import Optional
 
 from orchestrator.services import hours_to_steps, STEP_HOURS
 from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._helpers import with_session
+from indpensim.control.faults import ALLOWED_FAULT_VARIABLES
 
 
 @mcp.tool()
+@with_session
 def inject_fault(
     session_id: str,
     variable: str,
@@ -18,6 +21,7 @@ def inject_fault(
     duration_hours: Optional[float] = None,
     ramp_hours: Optional[float] = None,
     description: str = "",
+    _env=None,
 ) -> dict:
     """Inject a custom fault into a running batch at any time.
 
@@ -75,7 +79,13 @@ def inject_fault(
     Returns:
         Fault details including fault_id (needed for clear_fault).
     """
-    env = sessions.get(session_id)
+    if variable not in ALLOWED_FAULT_VARIABLES:
+        allowed = ", ".join(sorted(ALLOWED_FAULT_VARIABLES))
+        raise ValueError(
+            f"Invalid fault variable '{variable}'. Allowed variables: {allowed}"
+        )
+
+    env = _env
     stepper = env._stepper
     h = stepper.h
 
@@ -137,10 +147,12 @@ def inject_fault(
 
 
 @mcp.tool()
+@with_session
 def clear_fault(
     session_id: str,
     fault_id: Optional[str] = None,
     variable: Optional[str] = None,
+    _env=None,
 ) -> dict:
     """Clear (remove) a custom fault from a running batch.
 
@@ -172,14 +184,13 @@ def clear_fault(
     Returns:
         List of cleared faults and remaining fault count.
     """
-    env = sessions.get(session_id)
-    stepper = env._stepper
+    stepper = _env._stepper
 
     from indpensim.control.faults import clear_custom_fault as _clear
     removed = _clear(stepper.custom_faults, fault_id=fault_id, variable=variable)
 
     # Log event
-    obs = env.get_observation()
+    obs = _env.get_observation()
     for f in removed:
         stepper.event_log.append({
             "step": stepper.k,
@@ -206,7 +217,8 @@ def clear_fault(
 
 
 @mcp.tool()
-def get_faults(session_id: str) -> dict:
+@with_session
+def get_faults(session_id: str, _env=None) -> dict:
     """Get a complete report of all faults active in this batch.
 
     Shows both MATLAB faults (hardcoded scenarios from start_batch) and
@@ -231,8 +243,7 @@ def get_faults(session_id: str) -> dict:
         Report with matlab_active, custom_faults, affected_variables,
         and any_fault_active flag.
     """
-    env = sessions.get(session_id)
-    stepper = env._stepper
+    stepper = _env._stepper
 
     from indpensim.control.faults import get_fault_info as _info
     return _info(
@@ -243,7 +254,8 @@ def get_faults(session_id: str) -> dict:
 
 
 @mcp.tool()
-def get_events(session_id: str) -> dict:
+@with_session
+def get_events(session_id: str, _env=None) -> dict:
     """Get the event timeline for a batch.
 
     Returns a chronological log of all significant events: batch_started,
@@ -261,8 +273,7 @@ def get_events(session_id: str) -> dict:
     Returns:
         Chronological list of events with timestamps and details.
     """
-    env = sessions.get(session_id)
-    stepper = env._stepper
+    stepper = _env._stepper
     return {
         "session_id": session_id,
         "n_events": len(stepper.event_log),
