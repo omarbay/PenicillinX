@@ -290,6 +290,13 @@ def simulate_batch(
     else:
         disturbances = create_zero_disturbances(batch_length, sampling_time)
     
+    # Derive a dedicated raman key (namespaced from the master seed).
+    # fold_in is used (not split) so this does not perturb the existing
+    # x0/params/disturbances PRNG streams — turning Raman on/off leaves
+    # every non-Raman channel byte-identical (see tests/test_raman_integration).
+    master_key = jr.PRNGKey(int(seed))
+    raman_key  = jr.fold_in(master_key, 0x52414D41)  # 'RAMA'
+
     # Run simulation
     logger.info("Running IndPenSim batch %d...", batch_number)
     batch_data = indpensim(
@@ -300,6 +307,8 @@ def simulate_batch(
         ctrl_flags=ctrl_flags,
         disturbances=disturbances,
         solver="dopri5",
+        raman_key=raman_key,
+        raman_enabled=bool(raman_enabled),
     )
 
     # Compute statistics
@@ -316,6 +325,28 @@ def simulate_batch(
         config=config,
         initial_conditions=x0,
         parameters=params,
+    )
+
+
+def run_batch(config: SimulationConfig) -> BatchResult:
+    """Run a single batch from a SimulationConfig object.
+
+    Convenience wrapper around simulate_batch() that takes a pre-built config.
+    This is the primary entry point used by the Raman/PLS integration tests
+    and by external agents that build configs programmatically.
+    """
+    return simulate_batch(
+        batch_number=config.batch_number,
+        batch_length=config.batch_length,
+        sampling_time=config.sampling_time,
+        seed=config.seed,
+        control_strategy=config.control_strategy,
+        faults=config.faults,
+        disturbances_enabled=config.disturbances_enabled,
+        raman_enabled=config.raman_enabled,
+        T_setpoint=config.T_setpoint,
+        pH_setpoint=config.pH_setpoint,
+        inhib_mode=config.inhib_mode,
     )
 
 
@@ -443,19 +474,26 @@ def simulate_multiple_batches(
         carry_batched, xs_batched, params_batched,
         jnp.array(sampling_time), jnp.array(h_ode),
         jnp.array(pH_setpoint), jnp.array(T_setpoint),
+        jnp.array(batch_length),
         inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
         vis_flag=ctrl_flags.Vis, solver_type=solver,
+        raman_enabled=False,
     )
-    # Block until computation finishes (JAX is async)
-    outputs_batched.block_until_ready()
+    # Block until computation finishes (JAX is async).
+    # outputs_batched is a 3-tuple (state_ctrl, raman_spec, paa_pred);
+    # blocking on the first element is enough to flush all pending work.
+    outputs_batched[0].block_until_ready()
     elapsed = time.perf_counter() - t0
     logger.info("vmap done in %.1fs (%.2fs/batch)", elapsed, elapsed / n_batches)
 
     # ---- Slice outputs and assemble per-batch results ----
     results = []
     for i in range(n_batches):
+        # outputs_batched is (state_ctrl[B,N,46], raman[B,N,2200], paa[B,N]).
+        # Slice each element to get this batch's (state_ctrl, raman, paa).
+        outputs_i = tuple(o[i] for o in outputs_batched)
         batch_data = _assemble_batch_data(
-            outputs_batched[i], t_ends, N, sampling_time, ctrl_flags,
+            outputs_i, t_ends, N, sampling_time, ctrl_flags,
         )
         stats = compute_batch_statistics(batch_data, sampling_time)
         results.append(BatchResult(

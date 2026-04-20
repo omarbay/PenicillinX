@@ -22,12 +22,18 @@ DATA_DIR = Path(__file__).parent / "data"
 #               first / last 5 samples. This matches MATLAB / scipy
 #               `mode="interp"` behavior (polynomial extrapolation at boundaries).
 # --------------------------------------------------------------------------
-_SG_COEFFS_CENTER = jnp.array([-3.0, 12.0, 17.0, 12.0, -3.0]) / 35.0
+# Stored as numpy float64 so the constants survive being imported before
+# jax.config.update("jax_enable_x64", True). If we used jnp.array here, the
+# values would be materialized as float32 when x64 is off, poisoning all
+# downstream precision.  Promotion to float64 happens on first use inside
+# a jnp op that has a float64 input (e.g. _savgol_filter called with
+# float64 spectrum).
+_SG_COEFFS_CENTER = np.asarray([-3.0, 12.0, 17.0, 12.0, -3.0], dtype=np.float64) / 35.0
 
-_SG_EDGE_0 = jnp.array([31.0,  9.0, -3.0, -5.0,  3.0]) / 35.0
-_SG_EDGE_1 = jnp.array([ 9.0, 13.0, 12.0,  6.0, -5.0]) / 35.0
-_SG_EDGE_M = jnp.array([-5.0,  6.0, 12.0, 13.0,  9.0]) / 35.0
-_SG_EDGE_N = jnp.array([ 3.0, -5.0, -3.0,  9.0, 31.0]) / 35.0
+_SG_EDGE_0 = np.asarray([31.0,  9.0, -3.0, -5.0,  3.0], dtype=np.float64) / 35.0
+_SG_EDGE_1 = np.asarray([ 9.0, 13.0, 12.0,  6.0, -5.0], dtype=np.float64) / 35.0
+_SG_EDGE_M = np.asarray([-5.0,  6.0, 12.0, 13.0,  9.0], dtype=np.float64) / 35.0
+_SG_EDGE_N = np.asarray([ 3.0, -5.0, -3.0,  9.0, 31.0], dtype=np.float64) / 35.0
 
 
 def _savgol_filter(x: Float[Array, "N"]) -> Float[Array, "N"]:

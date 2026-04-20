@@ -28,3 +28,110 @@ class TestBatchDataRamanFields:
     def test_paa_pred_is_1d(self):
         b = BatchData.create(h=0.2, T=230.0)
         assert b.PAA_pred.y.shape == (int(230.0 / 0.2),)
+
+
+from indpensim.api import SimulationConfig, run_batch
+
+
+def _tiny_batch(**overrides):
+    """Build a small config for fast integration tests."""
+    cfg = SimulationConfig(
+        batch_number=1, batch_length=5.0, sampling_time=0.2,
+        seed=42, control_strategy="recipe", faults=0,
+        disturbances_enabled=False, raman_enabled=True,
+    )
+    for k, v in overrides.items():
+        cfg_dict = {f: getattr(cfg, f) for f in cfg.__dataclass_fields__}
+        cfg_dict[k] = v
+        cfg = SimulationConfig(**cfg_dict)
+    return cfg
+
+
+class TestRamanScanIntegration:
+
+    def test_batchdata_shapes_when_enabled(self):
+        cfg = _tiny_batch()
+        res = run_batch(cfg)
+        n = res.data.S.y.shape[0]
+        assert res.data.Raman_Spec.y.shape == (n, 2200)
+        assert res.data.PAA_pred.y.shape == (n,)
+
+    def test_k_gates_before_raman_start(self):
+        """Raman_Spec[:10] == 0 and PAA_pred[:11] == 0 (spec Section 4.1)."""
+        cfg = _tiny_batch(batch_length=10.0)  # enough steps to cross gates
+        res = run_batch(cfg)
+        spec = np.asarray(res.data.Raman_Spec.y)
+        paa  = np.asarray(res.data.PAA_pred.y)
+        assert np.all(spec[:10] == 0.0), "Raman_Spec must be zero for i<10"
+        assert np.all(paa[:11]  == 0.0), "PAA_pred  must be zero for i<11"
+        assert not np.all(spec[10] == 0.0), "Raman_Spec must be nonzero at i=10"
+        assert not np.all(paa[11]  == 0.0), "PAA_pred  must be nonzero at i=11"
+
+    def test_3point_ma_after_i21(self):
+        """3-pt MA is recursive in MATLAB: it uses previously stored PAA_pred
+        (which may itself be MA-smoothed), not raw PLS outputs. See
+        Substrate_prediction.m lines 13-15.
+        """
+        from indpensim.analytics.pls import pls_step
+        cfg = _tiny_batch(batch_length=10.0)
+        res = run_batch(cfg)
+        spec = np.asarray(res.data.Raman_Spec.y)
+        paa  = np.asarray(res.data.PAA_pred.y)
+
+        # Reconstruct expected PAA_pred trajectory using the SAME recursive rule
+        expected = np.zeros_like(paa)
+        for i in range(len(paa)):
+            if i < 11:
+                expected[i] = 0.0
+                continue
+            raw = float(pls_step(jnp.asarray(spec[i - 1])))  # MATLAB j = k-1 lag
+            if i >= 21:
+                expected[i] = (expected[i - 2] + expected[i - 1] + raw) / 3.0
+            else:
+                expected[i] = raw
+
+        np.testing.assert_allclose(paa, expected, rtol=1e-8, atol=1e-8)
+
+    def test_reproducibility_same_seed(self):
+        res1 = run_batch(_tiny_batch(seed=7))
+        res2 = run_batch(_tiny_batch(seed=7))
+        np.testing.assert_array_equal(
+            np.asarray(res1.data.Raman_Spec.y), np.asarray(res2.data.Raman_Spec.y),
+        )
+        np.testing.assert_array_equal(
+            np.asarray(res1.data.PAA_pred.y), np.asarray(res2.data.PAA_pred.y),
+        )
+
+    def test_different_seeds_differ(self):
+        res1 = run_batch(_tiny_batch(seed=1))
+        res2 = run_batch(_tiny_batch(seed=2))
+        assert not np.array_equal(
+            np.asarray(res1.data.Raman_Spec.y), np.asarray(res2.data.Raman_Spec.y),
+        )
+
+
+class TestRamanNoRegression:
+    """Turning Raman on/off must not perturb any non-Raman channel (cycle 14)."""
+
+    def test_non_raman_channels_unchanged(self):
+        cfg_off = _tiny_batch(raman_enabled=False, batch_length=10.0)
+        cfg_on  = _tiny_batch(raman_enabled=True,  batch_length=10.0)
+
+        r_off = run_batch(cfg_off)
+        r_on  = run_batch(cfg_on)
+
+        # Every non-Raman channel must be byte-identical
+        for name in ["S", "P", "X", "V", "DO2", "pH", "T", "PAA", "NH3",
+                     "CO2outgas", "OUR", "CER", "Fs", "Fg", "Viscosity"]:
+            a = np.asarray(getattr(r_off.data, name).y)
+            b = np.asarray(getattr(r_on.data,  name).y)
+            np.testing.assert_array_equal(
+                a, b,
+                err_msg=f"channel {name} changed when Raman was enabled — "
+                        f"PRNG namespacing is leaking"
+            )
+
+    def test_raman_disabled_yields_zero_channels(self):
+        r = run_batch(_tiny_batch(raman_enabled=False, batch_length=5.0))
+        assert bool(jnp.all(r.data.Raman_Spec.y == 0.0))
+        assert bool(jnp.all(r.data.PAA_pred.y  == 0.0))

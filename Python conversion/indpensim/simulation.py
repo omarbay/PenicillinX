@@ -43,6 +43,8 @@ from indpensim.constants import (
     FLOW_MIN,
     O2_INLET_FRACTION,
 )
+from indpensim.analytics.raman import raman_step, WAVENUMBER_MAX
+from indpensim.analytics.pls import pls_step
 
 
 # ============================================================
@@ -147,14 +149,20 @@ def _precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
 # Module-level scan runner (JIT-compiled and cached)
 # ============================================================
 
-def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
-               inhib_flag, dist_flag, vis_flag, solver_type):
-    """Core scan logic. Not JIT'd directly — wrapped by _run_scan and _run_scan_batched."""
+def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
+               inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled):
+    """Core scan logic. Not JIT'd directly — wrapped by _run_scan and _run_scan_batched.
+
+    `raman_enabled` is a static Python bool: when True, per-step Raman spectra
+    and PLS PAA predictions are computed; when False, zero placeholders are
+    emitted (the raman/pls ops are DCE'd from the JIT graph).
+    """
 
     def scan_body(carry, x):
         (state_arr, mux_max, pH_H_hist, T_hist,
          Fc_prev, Fh_prev, Fb_prev, Fa_prev,
-         muX_hist, k) = carry
+         muX_hist, k,
+         raman_key, prev_spec, paa_pred_1, paa_pred_2) = carry
 
         t_start = x["t_start"]
         t_end   = x["t_end"]
@@ -279,6 +287,38 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
         new_T_hist    = jnp.array([new_T,    T_hist[0],    T_hist[1]])
         new_muX_hist  = jnp.roll(muX_hist, -1).at[-1].set(new_muX)
 
+        # ---- Raman analytics (conditional on raman_enabled static flag) ----
+        # scan-index convention: i = k - 1 (MATLAB k is 1-indexed)
+        i = k - 1
+        if raman_enabled:
+            raman_key_new, sub = jr.split(raman_key)
+
+            # Extract state vars needed by raman_step
+            P_val   = new_state_arr[3]
+            X_total = new_state_arr[11] + new_state_arr[12] + new_state_arr[13] + new_state_arr[14]
+            Visc    = new_state_arr[9]
+            S_val   = new_state_arr[0]
+            PAA_val = new_state_arr[29]
+
+            spec_computed = raman_step(
+                sub, P=P_val, X=X_total, viscosity=Visc,
+                S=S_val, PAA=PAA_val, k=k, h=h, T=T,
+            )
+            spec_i = jnp.where(
+                i >= 10,
+                spec_computed,
+                jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64),
+            )
+
+            # PLS step: uses prev_spec (spec_{i-1}); MATLAB j = k-1 lag
+            paa_raw = jnp.where(i >= 11, pls_step(prev_spec), jnp.array(0.0, dtype=jnp.float64))
+            paa_ma  = (paa_pred_2 + paa_pred_1 + paa_raw) / 3.0
+            paa_pred_i = jnp.where(i >= 21, paa_ma, paa_raw)
+        else:
+            raman_key_new = raman_key
+            spec_i = jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64)
+            paa_pred_i = jnp.array(0.0, dtype=jnp.float64)
+
         new_carry = (
             new_state_arr,
             mux_max,
@@ -287,11 +327,17 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
             Fc, Fh, Fb, Fa,
             new_muX_hist,
             k + 1,
+            raman_key_new,
+            spec_i,          # prev_spec for next step
+            paa_pred_i,      # paa_pred_1 (most recent) for next step
+            paa_pred_1,      # paa_pred_2 (two back) for next step
         )
 
-        # ---- Output row ----
-        # Pack: state(33) + control(12) + fault_ref(1) = 46 values
-        output = jnp.concatenate([
+        # ---- Output tuple ----
+        # Element 0: state(33) + control(12) + fault_ref(1) = 46 values
+        # Element 1: Raman spectrum (2200,)
+        # Element 2: PLS PAA prediction scalar
+        state_ctrl_output = jnp.concatenate([
             new_state_arr,                               # 0:33  state
             jnp.array([Fg, 100.0, Fs, Foil, Fa, Fb,     # 33:45 controls
                         Fc, Fh, Fw, Fpaa, pressure,
@@ -299,29 +345,35 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
             jnp.array([fault_ref]),                       # 45    fault_ref
         ])
 
-        return new_carry, output
+        return new_carry, (state_ctrl_output, spec_i, paa_pred_i)
 
     return jax.lax.scan(scan_body, carry, xs)
 
 
 # Single-batch JIT wrapper (existing behavior)
-@functools.partial(jax.jit, static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type"])
-def _run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp,
-              inhib_flag, dist_flag, vis_flag, solver_type):
+@functools.partial(
+    jax.jit,
+    static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type", "raman_enabled"],
+)
+def _run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
+              inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled):
     """JIT-compiled single-batch scan. Module-level for cache reuse."""
-    return _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp,
-                      inhib_flag, dist_flag, vis_flag, solver_type)
+    return _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
+                      inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled)
 
 
 # Multi-batch vmap wrapper
 # in_axes: carry(0), xs(0), params(0) are batched; scalars are broadcast(None)
-@functools.partial(jax.jit, static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type"])
-def _run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp,
-                      inhib_flag, dist_flag, vis_flag, solver_type):
+@functools.partial(
+    jax.jit,
+    static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type", "raman_enabled"],
+)
+def _run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
+                      inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled):
     """JIT-compiled vmapped scan over B batches.
 
     Args have leading batch dimension B on carry, xs, params.
-    Scalars (h, h_ode, pH_sp, T_sp) are broadcast.
+    Scalars (h, h_ode, pH_sp, T_sp, T) are broadcast.
     Returns (final_carry, outputs) with leading B dimension.
     """
     vmapped = jax.vmap(
@@ -331,10 +383,12 @@ def _run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp,
             dist_flag=dist_flag,
             vis_flag=vis_flag,
             solver_type=solver_type,
+            raman_enabled=raman_enabled,
         ),
-        in_axes=(0, 0, 0, None, None, None, None),  # carry, xs, params, h, h_ode, pH_sp, T_sp
+        # carry, xs, params, h, h_ode, pH_sp, T_sp, T
+        in_axes=(0, 0, 0, None, None, None, None, None),
     )
-    return vmapped(carry, xs, params, h, h_ode, pH_sp, T_sp)
+    return vmapped(carry, xs, params, h, h_ode, pH_sp, T_sp, T)
 
 
 # ============================================================
@@ -347,9 +401,13 @@ def _ch(name: str, unit: str, y, t) -> Channel:
 
 
 def _assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
-    """Build BatchData directly from scan outputs. No mutations."""
-    st   = np.asarray(outputs[:, :33])
-    ctrl = np.asarray(outputs[:, 33:])
+    """Build BatchData directly from scan outputs. No mutations.
+
+    `outputs` is a 3-tuple: (state_ctrl_arr[N,46], raman_spec[N,2200], paa_pred[N]).
+    """
+    state_ctrl_arr, raman_spec_arr, paa_pred_arr = outputs
+    st   = np.asarray(state_ctrl_arr[:, :33])
+    ctrl = np.asarray(state_ctrl_arr[:, 33:])
     tv   = np.asarray(t_vec)
 
     X_total = st[:, 11] + st[:, 12] + st[:, 13] + st[:, 14]
@@ -447,6 +505,9 @@ def _assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
         PAA_offline=_ch("Offline PAA", "mg/L", PAA_off, tv),
         NH3_offline=_ch("Offline NH3", "mg/L", NH3_off, tv),
         Viscosity_offline=_ch("Offline viscosity", "cP", Vis_off, tv),
+        # Raman analytics
+        Raman_Spec=_ch("Raman spectrum", "intensity", raman_spec_arr, tv),
+        PAA_pred=_ch("Predicted PAA (PLS)", "mg/L", paa_pred_arr, tv),
     )
 
 
@@ -454,8 +515,11 @@ def _assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
 # Carry / xs preparation (shared by single-batch and vmap paths)
 # ============================================================
 
-def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances):
+def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=None):
     """Build carry, xs, and t_ends for a single batch.
+
+    `raman_key` is the jr.PRNGKey seed for the Raman noise random walk.
+    If None, defaults to a fixed zero key (no-regression with pre-Raman code).
 
     Returns (carry_init, xs, t_ends, N, h_ode).
     """
@@ -515,6 +579,9 @@ def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances):
     pH_H_init = state_arr[6]
     T_init    = state_arr[7]
 
+    if raman_key is None:
+        raman_key = jr.PRNGKey(0)
+
     carry_init = (
         state_arr,
         jnp.array(params.mux_max),
@@ -526,6 +593,10 @@ def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances):
         jnp.array(0.0),
         jnp.zeros(66),
         jnp.array(1, dtype=jnp.int32),
+        raman_key,
+        jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64),  # prev_spec
+        jnp.array(0.0, dtype=jnp.float64),             # paa_pred_1 (i-1)
+        jnp.array(0.0, dtype=jnp.float64),             # paa_pred_2 (i-2)
     )
 
     return carry_init, xs, t_ends, N, h_ode
@@ -544,11 +615,18 @@ def indpensim(
     disturbances: Optional[DisturbanceArrays] = None,
     controller: Optional[Callable] = None,
     solver: str = "dopri5",
+    raman_key: Optional[jr.PRNGKey] = None,
+    raman_enabled: bool = False,
 ) -> BatchData:
     """Main simulation function.
 
     Uses jax.lax.scan for the timestep loop. Falls back to a Python
     loop if a custom controller is provided.
+
+    If `raman_enabled` is True, each step computes a synthetic Raman spectrum
+    (stored in BatchData.Raman_Spec) and a PLS-regressed PAA prediction
+    (stored in BatchData.PAA_pred). When False, those channels are zero-filled
+    and the Raman/PLS ops are DCE'd from the JIT graph.
     """
     if controller is not None:
         return _indpensim_python_loop(
@@ -556,15 +634,17 @@ def indpensim(
         )
 
     carry_init, xs, t_ends, N, h_ode = _prepare_scan_inputs(
-        x0, h, T, params, ctrl_flags, disturbances,
+        x0, h, T, params, ctrl_flags, disturbances, raman_key=raman_key,
     )
 
     final_carry, outputs = _run_scan(
         carry_init, xs, params,
         jnp.array(h), jnp.array(h_ode),
         jnp.array(ctrl_flags.pH_sp), jnp.array(ctrl_flags.T_sp),
+        jnp.array(T),
         inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
         vis_flag=ctrl_flags.Vis, solver_type=solver,
+        raman_enabled=raman_enabled,
     )
 
     return _assemble_batch_data(outputs, t_ends, N, h, ctrl_flags)
