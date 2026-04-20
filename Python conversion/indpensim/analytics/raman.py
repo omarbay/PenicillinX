@@ -146,7 +146,7 @@ def _smooth_matlab(x: Float[Array, "N"], span: int = 25) -> Float[Array, "N"]:
     return window_sum / window_len
 
 
-def _noise_step(key, n: int = WAVENUMBER_MAX) -> Float[Array, "N"]:
+def _noise_step(key: jr.PRNGKey, n: int = WAVENUMBER_MAX) -> Float[Array, "N"]:
     """Per-step noise: smoothed cumulative sum of {+50, 0, -50} random steps.
 
     Matches Raman_Sim.m lines 48-64 (MATLAB randi(3) mapped 1→0, 2→+50, 3→-50).
@@ -159,11 +159,14 @@ def _noise_step(key, n: int = WAVENUMBER_MAX) -> Float[Array, "N"]:
 
 
 def raman_step(
-    key,
+    key: jr.PRNGKey,
     P: float, X: float, viscosity: float, S: float, PAA: float,
     k: int, h: float, T: float,
 ) -> Float[Array, "2200"]:
-    """Full Raman spectrum at step k. Port of Raman_Sim.m."""
+    """Full Raman spectrum at step k. Port of Raman_Sim.m.
+
+    Decomposes as: raman_step_noise_free(...) + _noise_step(key).
+    """
     det = raman_step_noise_free(P=P, X=X, viscosity=viscosity, S=S, PAA=PAA,
                                  k=k, h=h, T=T)
     return det + _noise_step(key)
