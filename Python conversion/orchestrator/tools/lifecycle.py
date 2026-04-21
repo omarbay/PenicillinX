@@ -10,6 +10,7 @@ from orchestrator.schemas import Action
 from orchestrator.services import cumulative_harvested_kg, in_reactor_kg, resolve_step_count
 from orchestrator.services.formatting import step_result
 from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._helpers import get_env_or_raise, with_session
 
 
 @mcp.tool()
@@ -62,7 +63,7 @@ def start_batch(
         faults=faults,
     )
     session_id = sessions.create(config=config, seed=seed)
-    env = sessions.get(session_id)
+    env = get_env_or_raise(session_id)
     obs = env.reset(seed=seed)
 
     # Log batch start event
@@ -153,10 +154,12 @@ def start_batches(
 
 
 @mcp.tool()
+@with_session
 def run_to_completion(
     session_id: str,
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Finish the batch using the current recipe (fast path).
 
@@ -182,7 +185,7 @@ def run_to_completion(
         temperature_setpoint: Hold this temperature [K] for remaining batch.
         ph_setpoint: Hold this pH for remaining batch.
     """
-    env = sessions.get(session_id)
+    env = _env
 
     # Apply T/pH overrides as persistent setpoints if specified
     if temperature_setpoint is not None or ph_setpoint is not None:
@@ -241,6 +244,7 @@ def run_to_completion(
 
 
 @mcp.tool()
+@with_session
 def run_to_hour(
     session_id: str,
     target_hour: float,
@@ -251,6 +255,7 @@ def run_to_hour(
     harvest_rate: Optional[float] = None,
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
+    _env=None,
 ) -> dict:
     """Run the batch forward to a specific hour, optionally with overrides.
 
@@ -278,7 +283,7 @@ def run_to_hour(
     Returns:
         Observation at target hour, delta from start, and time info.
     """
-    env = sessions.get(session_id)
+    env = _env
     prev_obs = env.get_observation()
     current_hour = prev_obs.time_hours
 

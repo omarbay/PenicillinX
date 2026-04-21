@@ -17,7 +17,6 @@ __all__ = [
 import jax.numpy as jnp
 import jax.random as jr
 from jaxtyping import Array, Float
-import equinox as eqx
 import numpy as np
 
 

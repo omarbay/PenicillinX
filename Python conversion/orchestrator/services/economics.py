@@ -11,6 +11,7 @@ Reuse targets:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Optional
 
@@ -18,6 +19,13 @@ import pandas as pd
 
 from orchestrator.schemas import Observation
 from orchestrator.services.analytics import STEP_HOURS
+from orchestrator.services.base import BaseService
+
+
+class EconomicsService(BaseService):
+    """Economics service — cost model, revenue, and ROI calculation."""
+
+    logger = logging.getLogger(__name__)
 
 # ---- Cost constants (overridable for RL or custom scenarios) ----
 

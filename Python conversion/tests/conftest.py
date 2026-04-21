@@ -1,8 +1,24 @@
 """Test configuration for IndPenSim tests."""
 
 import pytest
-import sys
-from pathlib import Path
 
-# Add package to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
+
+@pytest.fixture(scope="session")
+def default_params():
+    """Default ModelParameters instance, shared across the test session."""
+    from indpensim.core.parameters import ModelParameters
+    return ModelParameters()
+
+
+@pytest.fixture(scope="session")
+def default_x0():
+    """Default InitialConditions instance, shared across the test session."""
+    from indpensim.core.types import InitialConditions
+    return InitialConditions()
+
+
+@pytest.fixture(scope="session")
+def default_ctrl_flags():
+    """Default ControlFlags instance, shared across the test session."""
+    from indpensim.core.types import ControlFlags
+    return ControlFlags()

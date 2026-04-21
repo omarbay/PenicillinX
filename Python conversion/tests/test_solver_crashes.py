@@ -10,6 +10,8 @@ These test scenarios that previously caused unhandled crashes:
 
 import pytest
 
+pytestmark = pytest.mark.slow
+
 from orchestrator.env import FermentationEnv
 from orchestrator.schemas import Action
 from indpensim.api import (

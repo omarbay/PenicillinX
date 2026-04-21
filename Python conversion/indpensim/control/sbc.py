@@ -26,7 +26,7 @@ class SBCRecipes(NamedTuple):
     
     # Substrate feed rate [L/h]
     # From fctrl_indpensim.m lines 178-180
-    Fs: Dict[int, float] = {
+    Fs: Dict[float, float] = {
         15: 8, 60: 15, 80: 30, 100: 75, 120: 150, 140: 30,
         160: 37, 180: 43, 200: 47, 220: 51, 240: 57, 260: 61,
         280: 65, 300: 72, 320: 76, 340: 80, 360: 84, 380: 90,
@@ -35,20 +35,20 @@ class SBCRecipes(NamedTuple):
     
     # Aeration rate [m³/h]
     # From fctrl_indpensim.m lines 231-232
-    Fg: Dict[int, float] = {
+    Fg: Dict[float, float] = {
         40: 30, 100: 42, 200: 55, 450: 60, 1000: 75, 1250: 65, 1750: 60,
     }
     
     # Oil feed rate [L/h]
     # From fctrl_indpensim.m lines 219-220
-    Foil: Dict[int, float] = {
+    Foil: Dict[float, float] = {
         20: 22, 80: 30, 280: 35, 300: 34, 320: 33, 340: 32,
         360: 31, 380: 30, 400: 29, 1750: 23,
     }
     
     # Vessel pressure [bar]
     # From fctrl_indpensim.m lines 243-244
-    pressure: Dict[int, float] = {
+    pressure: Dict[float, float] = {
         62.5: 0.6, 125: 0.7, 150: 0.8, 200: 0.9, 500: 1.1,
         750: 1.0, 1000: 0.9, 1750: 0.9,
     }
@@ -56,7 +56,7 @@ class SBCRecipes(NamedTuple):
     # Discharge rate [L/h] (intermittent harvesting)
     # From fctrl_indpensim.m lines 255-256
     # Note: Negative in MATLAB, we store positive here
-    F_discharge: Dict[int, float] = {
+    F_discharge: Dict[float, float] = {
         500: 0, 510: 4000, 650: 0, 660: 4000, 750: 0, 760: 4000,
         850: 0, 860: 4000, 950: 0, 960: 4000, 1050: 0, 1060: 4000,
         1150: 0, 1160: 4000, 1250: 0, 1260: 4000, 1350: 0, 1360: 4000,
@@ -65,14 +65,14 @@ class SBCRecipes(NamedTuple):
     
     # Water injection rate [L/h]
     # From fctrl_indpensim.m lines 267-268
-    Fw: Dict[int, float] = {
+    Fw: Dict[float, float] = {
         250: 0, 375: 500, 750: 100, 800: 0, 850: 400,
         1000: 150, 1250: 250, 1350: 0, 1750: 100,
     }
     
     # PAA feed rate [L/h]
     # From fctrl_indpensim.m lines 279-280
-    Fpaa: Dict[int, float] = {
+    Fpaa: Dict[float, float] = {
         25: 5, 200: 0, 1000: 10, 1500: 4, 1750: 0,
     }
 
@@ -81,32 +81,48 @@ class SBCRecipes(NamedTuple):
 DEFAULT_RECIPES = SBCRecipes()
 
 
-def get_setpoint_from_recipe(recipe: Dict[int, float], k: int) -> float:
+def get_setpoint_from_recipe(recipe: Dict[float, float], k: float) -> float:
     """Look up setpoint from recipe table.
-    
-    Finds the setpoint for the highest time step <= k.
-    
+
+    Finds the setpoint for the lowest time step >= k. If k is before
+    the first entry, the first entry's value is returned. If k is past
+    the last entry, the last entry's value is returned.
+
     Args:
-        recipe: Dict mapping time step to setpoint
-        k: Current time step
-        
+        recipe: Dict mapping time step to setpoint value.  Must not be empty.
+        k: Current time step.
+
     Returns:
-        Setpoint value for time step k
-        
+        Setpoint value for time step k.
+
+    Raises:
+        ValueError: If recipe is empty.
+
     Example:
         >>> recipe = {10: 5.0, 50: 10.0, 100: 15.0}
         >>> get_setpoint_from_recipe(recipe, 75)
-        10.0
+        15.0
+        >>> get_setpoint_from_recipe(recipe, 5)
+        5.0
+        >>> get_setpoint_from_recipe(recipe, 200)
+        15.0
     """
+    if not recipe:
+        raise ValueError(
+            "get_setpoint_from_recipe: recipe dict is empty. "
+            "Every SBC channel must have at least one entry."
+        )
+
     sorted_times = sorted(recipe.keys())
-    
-    # Find the highest time step <= k
-    setpoint = recipe[sorted_times[-1]]  # Default to last value
+
+    # MATLAB fctrl_indpensim.m loops in ascending order and picks the first
+    # breakpoint where k <= Recipe(step).
+    setpoint = recipe[sorted_times[-1]]  # fallback: k is after the last entry
     for t in sorted_times:
         if k <= t:
             setpoint = recipe[t]
             break
-    
+
     return setpoint
 
 

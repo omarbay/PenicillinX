@@ -118,6 +118,17 @@ class TestYieldMetrics:
         # in_reactor = 160 kg, harvested = 0.8 kg
         assert total_yield_kg(df, obs) == pytest.approx(160.8)
 
+    @pytest.mark.parametrize("harvest_rate", [0.0, 2500.0, 5000.0])
+    def test_cumulative_harvested_boundary_rates(self, harvest_rate):
+        # One step at each boundary rate, constant penicillin of 1 g/L.
+        # harvested_kg = abs(Fremoved) * 0.2h * 1g/L / 1000
+        df = pd.DataFrame({
+            "Fremoved": [-harvest_rate],
+            "penicillin": [1.0],
+        })
+        expected = harvest_rate * 0.2 / 1000.0
+        assert cumulative_harvested_kg(df) == pytest.approx(expected)
+
 
 # ---- Phase classification tests ----
 
@@ -186,6 +197,32 @@ class TestPhaseClassification:
         assert "mu_x" in result.indicators
         assert "mu_p" in result.indicators
         assert isinstance(result.to_dict(), dict)
+
+    @pytest.mark.parametrize(
+        "time_hours,mu_x,biomass_start,biomass_end,expected_phase",
+        [
+            (4.9, 0.002, 1.0, 1.2, "lag"),
+            (5.1, 0.002, 1.0, 1.2, "growth"),
+            (30.0, 0.0003, 10.0, 10.0, "decline"),
+        ],
+    )
+    def test_phase_edge_boundaries(
+        self,
+        time_hours,
+        mu_x,
+        biomass_start,
+        biomass_end,
+        expected_phase,
+    ):
+        obs = self._make_obs(t=time_hours, mu_x=mu_x, mu_p=0.0002)
+        df = pd.DataFrame({
+            "mu_x": np.linspace(max(mu_x - 0.0002, 0.0), mu_x, 25),
+            "mu_p": np.full(25, 0.0002),
+            "biomass": np.linspace(biomass_start, biomass_end, 25),
+            "penicillin": np.linspace(0.0, 0.02, 25),
+        })
+        result = classify_phase(df, obs)
+        assert result.phase == expected_phase
 
 
 # ---- Economics tests ----

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from orchestrator.tools._server import mcp, sessions
+from orchestrator.tools._server import mcp
+from orchestrator.tools._helpers import with_session
 
 
 @mcp.tool()
+@with_session
 def set_recipe(
     session_id: str,
     substrate_rate: Optional[float] = None,
@@ -20,6 +22,7 @@ def set_recipe(
     temperature_setpoint: Optional[float] = None,
     ph_setpoint: Optional[float] = None,
     clear: bool = False,
+    _env=None,
 ) -> dict:
     """Permanently modify the SBC recipe for this batch.
 
@@ -63,7 +66,7 @@ def set_recipe(
     Returns:
         Current recipe overrides and the effective recipe at this step.
     """
-    env = sessions.get(session_id)
+    env = _env
 
     if clear:
         env.set_recipe(None)

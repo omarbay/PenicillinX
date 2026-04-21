@@ -8,7 +8,7 @@ is JIT-compiled and vmap-able.
 from __future__ import annotations
 
 import functools
-from typing import Callable, Dict, Tuple, Optional
+from typing import Callable, Dict, Optional
 import numpy as np
 import jax
 import jax.numpy as jnp
@@ -24,12 +24,15 @@ from indpensim.core.types import (
     BatchData,
     BatchStatistics,
     Channel,
+    StateIndex,
+    ControlOutputIndex,
 )
 from indpensim.core.parameters import ModelParameters
-from indpensim.core.solver import solve_step, solve_step_rk4, solve_step_euler
+from indpensim.core.solver import solve_step
+from indpensim.core.chemistry import pH_H_to_pH
 from indpensim.disturbances.generator import DisturbanceArrays
 from indpensim.control.pid import pid_controller
-from indpensim.control.sbc import get_sbc_inputs, DEFAULT_RECIPES
+from indpensim.control.sbc import get_sbc_inputs, get_setpoint_from_recipe, DEFAULT_RECIPES
 from indpensim.control.faults import apply_faults
 from indpensim.constants import (
     ODE_SUBSTEPS,
@@ -42,6 +45,25 @@ from indpensim.constants import (
     TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD,
     FLOW_MIN,
     O2_INLET_FRACTION,
+    N2_INLET_FRACTION,
+    CER_SCALING_FACTOR,
+    CER_OFFSET,
+    O2_MW,
+    CO2_MW,
+    MOLAR_VOLUME_STP,
+    OFFGAS_MIN_FRACTION,
+    MUX_HISTORY_LENGTH,
+    MUX_REDUCTION_STEP_THRESHOLD,
+    MUX_DECLINING_COUNT_THRESHOLD,
+    FAULT_RAMP_START_STEP,
+    FAULT_RAMP_END_STEP,
+    FAULT_RAMP_SPAN,
+    FAULT_T_DRIFT_MAX,
+    FAULT_PH_DRIFT_MAX,
+    ODE_RTOL,
+    ODE_ATOL,
+    DEFAULT_RPM,
+    DEFAULT_VISCOSITY,
 )
 from indpensim.analytics.raman import raman_step, WAVENUMBER_MAX
 from indpensim.analytics.pls import pls_step
@@ -54,23 +76,17 @@ from indpensim.analytics.pls import pls_step
 def _precompute_recipe_array(recipe_dict: Dict, N: int) -> np.ndarray:
     """Convert a recipe dict {step: value} to array of shape (N,).
 
-    For step k (1-indexed), the setpoint is the value at the highest
-    recipe key <= k (matching MATLAB fctrl_indpensim.m recipe lookup).
+    Delegates to get_setpoint_from_recipe for canonical staircase lookup.
     """
-    sorted_keys = sorted(recipe_dict.keys())
     arr = np.empty(N)
     for k in range(1, N + 1):
-        val = recipe_dict[sorted_keys[-1]]
-        for t in sorted_keys:
-            if k <= t:
-                val = recipe_dict[t]
-                break
-        arr[k - 1] = val
+        arr[k - 1] = get_setpoint_from_recipe(recipe_dict, k)
     return arr
 
 
-def _precompute_all_recipes(N: int) -> Dict[str, np.ndarray]:
-    """Pre-compute all SBC recipe setpoints as numpy arrays of shape (N,)."""
+@functools.lru_cache(maxsize=8)
+def precompute_all_recipes(N: int) -> Dict[str, np.ndarray]:
+    """Pre-compute all SBC recipe setpoints as numpy arrays of shape (N,). Cached on N."""
     r = DEFAULT_RECIPES
     return {
         "Fs":          _precompute_recipe_array(r.Fs, N),
@@ -83,7 +99,7 @@ def _precompute_all_recipes(N: int) -> Dict[str, np.ndarray]:
     }
 
 
-def _precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
+def precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
     """Pre-compute per-step fault overrides.
 
     Returns boolean active arrays and value arrays for Fg, pressure, Fs, Fb, Fc,
@@ -98,42 +114,35 @@ def _precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
     pH_error = np.zeros(N)
     fault_flag = np.zeros(N, dtype=bool)
 
-    if fault_type == 0:
-        pass  # all zeros
-    else:
+    if fault_type != 0:
         types_to_apply = range(1, 6) if fault_type == 6 else [fault_type]
         for ft in types_to_apply:
             if ft in _FAULT_WINDOWS:
                 for var_name, windows in _FAULT_WINDOWS[ft].items():
                     for k_start, k_end, val in windows:
-                        for k in range(k_start, min(k_end + 1, N + 1)):
-                            idx = k - 1
-                            if 0 <= idx < N:
-                                active[var_name][idx] = True
-                                value[var_name][idx] = val
-                                fault_flag[idx] = True
+                        lo = max(k_start - 1, 0)
+                        hi = min(k_end, N)
+                        active[var_name][lo:hi] = True
+                        value[var_name][lo:hi] = val
+                        fault_flag[lo:hi] = True
+
+        ks = np.arange(1, N + 1)
 
         if fault_type == 7:
-            for k in range(1, N + 1):
-                idx = k - 1
-                if k <= 200:
-                    T_error[idx] = 0.0
-                elif k <= 800:
-                    T_error[idx] = 0.4 * (k - 200) / 600.0
-                else:
-                    T_error[idx] = 0.4
-                fault_flag[idx] = T_error[idx] > 0
+            T_error = np.clip(
+                FAULT_T_DRIFT_MAX * (ks - FAULT_RAMP_START_STEP) / FAULT_RAMP_SPAN,
+                0.0,
+                FAULT_T_DRIFT_MAX,
+            )
+            fault_flag |= T_error > 0
 
         if fault_type == 8:
-            for k in range(1, N + 1):
-                idx = k - 1
-                if k <= 200:
-                    pH_error[idx] = 0.0
-                elif k <= 800:
-                    pH_error[idx] = 0.1 * (k - 200) / 600.0
-                else:
-                    pH_error[idx] = 0.1
-                fault_flag[idx] = pH_error[idx] > 0
+            pH_error = np.clip(
+                FAULT_PH_DRIFT_MAX * (ks - FAULT_RAMP_START_STEP) / FAULT_RAMP_SPAN,
+                0.0,
+                FAULT_PH_DRIFT_MAX,
+            )
+            fault_flag |= pH_error > 0
 
     result = {}
     for n in names:
@@ -150,23 +159,26 @@ def _precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
 # ============================================================
 
 def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
-               inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled):
-    """Core scan logic. Not JIT'd directly — wrapped by _run_scan and _run_scan_batched.
+               inhib_flag, dist_flag, vis_flag, solver_type,
+               raman_enabled, ode_rtol, ode_atol):
+    """Core scan logic. Not JIT'd directly — wrapped by run_scan and run_scan_batched.
 
     `raman_enabled` is a static Python bool: when True, per-step Raman spectra
     and PLS PAA predictions are computed; when False, zero placeholders are
     emitted (the raman/pls ops are DCE'd from the JIT graph).
+
+    `ode_rtol` / `ode_atol` are dynamic scalars forwarded to diffrax's PID
+    step controller inside ``solve_step``.
     """
 
     def scan_body(carry, x):
         (state_arr, mux_max, pH_H_hist, T_hist,
          Fc_prev, Fh_prev, Fb_prev, Fa_prev,
-         muX_hist, k,
+         muX_buf, muX_ptr, k,
          raman_key, prev_spec, paa_pred_1, paa_pred_2) = carry
 
         t_start = x["t_start"]
         t_end   = x["t_end"]
-        dist    = x["dist"]
 
         # ---- Recipe setpoints ----
         Fs          = x["Fs_sp"]
@@ -180,9 +192,9 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
         # ---- pH Controller ----
         # MATLAB uses k<=2 branch where all history = most recent value,
         # and k=3 where ph2 = ph1 (since k>3 is false).
-        ph_0 = -jnp.log10(jnp.maximum(pH_H_hist[0], 1e-14))
-        ph_1 = -jnp.log10(jnp.maximum(pH_H_hist[1], 1e-14))
-        ph_2 = -jnp.log10(jnp.maximum(pH_H_hist[2], 1e-14))
+        ph_0 = pH_H_to_pH(pH_H_hist[0])
+        ph_1 = pH_H_to_pH(pH_H_hist[1])
+        ph_2 = pH_H_to_pH(pH_H_hist[2])
 
         ph  = ph_0
         ph1 = jnp.where(k <= 2, ph_0, ph_1)
@@ -238,23 +250,25 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
         fault_ref = jnp.where(x["fault_flag"], 1.0, 0.0)
 
         # ---- mu_X decline protection ----
+        # Reconstruct temporal order from circular buffer (oldest at [0])
+        muX_hist = jnp.roll(muX_buf, -muX_ptr)
         muX_diffs = jnp.diff(muX_hist)
         n_declining = jnp.sum(muX_diffs < 0)
-        should_reduce = (k > 65) & (n_declining >= 63)
+        should_reduce = (k > MUX_REDUCTION_STEP_THRESHOLD) & (n_declining >= MUX_DECLINING_COUNT_THRESHOLD)
         mux_max = jnp.where(should_reduce, muX_hist[-2] * 5.0, mux_max)
 
         # ---- Reset mu_P_calc / mu_X_calc to 0 ----
-        state_arr_step = state_arr.at[31].set(0.0)
-        state_arr_step = state_arr_step.at[32].set(0.0)
+        state_arr_step = state_arr.at[StateIndex.mu_P_calc].set(0.0)
+        state_arr_step = state_arr_step.at[StateIndex.mu_X_calc].set(0.0)
 
         # ---- Override mux_max in params ----
         params_step = eqx.tree_at(lambda p: p.mux_max, params, mux_max)
 
         # ---- Build ControlInputs ----
         inputs = ControlInputs(
-            Fg=Fg, RPM=100.0, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb,
+            Fg=Fg, RPM=DEFAULT_RPM, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb,
             Fc=Fc, Fh=Fh, Fw=Fw, Fpaa=Fpaa, pressure=pressure,
-            viscosity=4.0, Fremoved=F_discharge, NH3_shots=0.0,
+            viscosity=DEFAULT_VISCOSITY, Fremoved=F_discharge, NH3_shots=0.0,
             Fault_ref=fault_ref,
         )
 
@@ -272,20 +286,26 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
             inhib_flag=inhib_flag,
             dist_flag=dist_flag,
             viscosity_flag=vis_flag,
-            disturbances=(dist[0], dist[1], dist[2], dist[3],
-                          dist[4], dist[5], dist[6], dist[7]),
+            disturbances=(
+                x["distMuP"], x["distMuX"], x["distcs"], x["distcoil"],
+                x["distabc"], x["distPAA"], x["distTcin"], x["distO_2in"],
+            ),
             solver_type=solver_type,
+            ode_rtol=ode_rtol,
+            ode_atol=ode_atol,
         )
         new_state_arr = new_state.to_array()
 
         # ---- Update carry ----
-        new_pH_H = new_state_arr[6]
-        new_T    = new_state_arr[7]
-        new_muX  = new_state_arr[32]
+        new_pH_H = new_state_arr[StateIndex.pH_H]
+        new_T    = new_state_arr[StateIndex.T]
+        new_muX  = new_state_arr[StateIndex.mu_X_calc]
 
         new_pH_H_hist = jnp.array([new_pH_H, pH_H_hist[0], pH_H_hist[1]])
         new_T_hist    = jnp.array([new_T,    T_hist[0],    T_hist[1]])
-        new_muX_hist  = jnp.roll(muX_hist, -1).at[-1].set(new_muX)
+        # Circular buffer: O(1) write; temporal order restored at read via jnp.roll
+        new_muX_buf = muX_buf.at[muX_ptr].set(new_muX)
+        new_muX_ptr = (muX_ptr + 1) % MUX_HISTORY_LENGTH
 
         # ---- Raman analytics (conditional on raman_enabled static flag) ----
         # scan-index convention: i = k - 1 (MATLAB k is 1-indexed)
@@ -325,7 +345,8 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
             new_pH_H_hist,
             new_T_hist,
             Fc, Fh, Fb, Fa,
-            new_muX_hist,
+            new_muX_buf,
+            new_muX_ptr,
             k + 1,
             raman_key_new,
             spec_i,          # prev_spec for next step
@@ -342,7 +363,7 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
             jnp.array([Fg, 100.0, Fs, Foil, Fa, Fb,     # 33:45 controls
                         Fc, Fh, Fw, Fpaa, pressure,
                         F_discharge]),
-            jnp.array([fault_ref]),                       # 45    fault_ref
+            jnp.array([fault_ref]),                             # 45    fault_ref
         ])
 
         return new_carry, (state_ctrl_output, spec_i, paa_pred_i)
@@ -355,11 +376,13 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
     jax.jit,
     static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type", "raman_enabled"],
 )
-def _run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
-              inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled):
+def run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
+             inhib_flag, dist_flag, vis_flag, solver_type,
+             raman_enabled, ode_rtol, ode_atol):
     """JIT-compiled single-batch scan. Module-level for cache reuse."""
     return _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
-                      inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled)
+                      inhib_flag, dist_flag, vis_flag, solver_type,
+                      raman_enabled, ode_rtol, ode_atol)
 
 
 # Multi-batch vmap wrapper
@@ -368,8 +391,9 @@ def _run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
     jax.jit,
     static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type", "raman_enabled"],
 )
-def _run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
-                      inhib_flag, dist_flag, vis_flag, solver_type, raman_enabled):
+def run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
+                     inhib_flag, dist_flag, vis_flag, solver_type,
+                     raman_enabled, ode_rtol, ode_atol):
     """JIT-compiled vmapped scan over B batches.
 
     Args have leading batch dimension B on carry, xs, params.
@@ -384,11 +408,39 @@ def _run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
             vis_flag=vis_flag,
             solver_type=solver_type,
             raman_enabled=raman_enabled,
+            ode_rtol=ode_rtol,
+            ode_atol=ode_atol,
         ),
         # carry, xs, params, h, h_ode, pH_sp, T_sp, T
         in_axes=(0, 0, 0, None, None, None, None, None),
     )
     return vmapped(carry, xs, params, h, h_ode, pH_sp, T_sp, T)
+
+
+# ============================================================
+# Gas-phase rate calculations
+# ============================================================
+
+def compute_our_cer(Fg, O2, CO2outgas):
+    """Compute OUR and CER from aeration rate and off-gas fractions.
+
+    Args:
+        Fg: Aeration rate [m³/h or L/h — consistent units]
+        O2: O2 off-gas fraction (fraction, not %)
+        CO2outgas: CO2 off-gas [%]
+
+    Returns:
+        Tuple of (OUR, CER)
+    """
+    OUR = (O2_MW * Fg / MOLAR_VOLUME_STP) * (
+        O2_INLET_FRACTION - O2 * (N2_INLET_FRACTION / jnp.maximum(1 - O2 - CO2outgas / 100.0, OFFGAS_MIN_FRACTION))
+    )
+    CER = (CO2_MW * Fg / MOLAR_VOLUME_STP) * (
+        CER_SCALING_FACTOR * CO2outgas / 100.0 * (
+            N2_INLET_FRACTION / jnp.maximum(1 - O2_INLET_FRACTION - CO2outgas / 100.0, OFFGAS_MIN_FRACTION) - CER_OFFSET
+        )
+    )
+    return OUR, CER
 
 
 # ============================================================
@@ -400,7 +452,7 @@ def _ch(name: str, unit: str, y, t) -> Channel:
     return Channel(name=name, y_unit=unit, y=jnp.asarray(y), t=jnp.asarray(t))
 
 
-def _assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
+def assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
     """Build BatchData directly from scan outputs. No mutations.
 
     `outputs` is a 3-tuple: (state_ctrl_arr[N,46], raman_spec[N,2200], paa_pred[N]).
@@ -410,93 +462,97 @@ def _assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
     ctrl = np.asarray(state_ctrl_arr[:, 33:])
     tv   = np.asarray(t_vec)
 
-    X_total = st[:, 11] + st[:, 12] + st[:, 13] + st[:, 14]
+    SI = StateIndex
+    CI = ControlOutputIndex
+
+    X_total = (
+        st[:, SI.a0] + st[:, SI.a1] + st[:, SI.a3] + st[:, SI.a4]
+    )
 
     # OUR / CER
-    Fg_arr, O2_arr, CO2_arr = ctrl[:, 0], st[:, 2], st[:, 27]
-    OUR = (32 * Fg_arr / 22.4) * (
-        O2_INLET_FRACTION - O2_arr * (0.7902 / (1 - O2_arr - CO2_arr / 100.0 + 1e-10))
-    )
-    CER = (44 * Fg_arr / 22.4) * (
-        0.65 * CO2_arr / 100.0 * (0.7902 / (1 - O2_INLET_FRACTION - CO2_arr / 100.0 + 1e-10) - 0.033)
-    )
+    Fg_arr = ctrl[:, CI.Fg]
+    O2_arr = st[:, SI.O2]
+    CO2_arr = st[:, SI.CO2outgas]
+    OUR, CER = compute_our_cer(Fg_arr, O2_arr, CO2_arr)
 
-    # Offline measurements
+    # Offline measurements (vectorized)
     Off_m, Off_d = ctrl_flags.Off_line_m, ctrl_flags.Off_line_delay
     P_off   = np.full(N, np.nan)
     X_off   = np.full(N, np.nan)
     PAA_off = np.full(N, np.nan)
     NH3_off = np.full(N, np.nan)
     Vis_off = np.full(N, np.nan)
-    for idx in range(N):
-        kk = idx + 1
-        t_val = float(tv[idx])
-        if (abs(t_val % Off_m) < h / 2.0 or kk == 1 or kk == N) and kk > Off_d:
-            d = Off_d
-            if idx - d >= 0:
-                P_off[idx]   = st[idx - d, 3]
-                X_off[idx]   = X_total[idx - d]
-                PAA_off[idx] = st[idx - d, 29]
-                NH3_off[idx] = st[idx - d, 30]
-                Vis_off[idx] = st[idx - d, 9]
+    kk = np.arange(1, N + 1)
+    sample_mask = (
+        (np.abs(tv % Off_m) < h / 2.0) | (kk == 1) | (kk == N)
+    ) & (kk > Off_d)
+    sample_idxs = np.where(sample_mask)[0]
+    for idx in sample_idxs:
+        src = idx - Off_d
+        if src >= 0:
+            P_off[idx]   = st[src, SI.P]
+            X_off[idx]   = X_total[src]
+            PAA_off[idx] = st[src, SI.PAA]
+            NH3_off[idx] = st[src, SI.NH3]
+            Vis_off[idx] = st[src, SI.viscosity]
 
     return BatchData(
         # Manipulated variables
-        Fg=_ch("Aeration rate", "L/h", ctrl[:, 0], tv),
-        RPM=_ch("Agitator RPM", "RPM", ctrl[:, 1], tv),
-        Fs=_ch("Sugar feed rate", "L/h", ctrl[:, 2], tv),
-        Foil=_ch("Oil flow rate", "L/h", ctrl[:, 3], tv),
-        Fa=_ch("Acid flow rate", "L/h", ctrl[:, 4], tv),
-        Fb=_ch("Base flow rate", "L/h", ctrl[:, 5], tv),
-        Fc=_ch("Cooling water flow rate", "L/h", ctrl[:, 6], tv),
-        Fh=_ch("Heating water flow rate", "L/h", ctrl[:, 7], tv),
-        Fw=_ch("Water injection rate", "L/h", ctrl[:, 8], tv),
-        Fpaa=_ch("PAA flow rate", "L/h", ctrl[:, 9], tv),
-        pressure=_ch("Air head pressure", "bar", ctrl[:, 10], tv),
-        Fremoved=_ch("Discharge rate", "L/h", ctrl[:, 11], tv),
+        Fg=_ch("Aeration rate", "L/h", ctrl[:, CI.Fg], tv),
+        RPM=_ch("Agitator RPM", "RPM", ctrl[:, CI.RPM], tv),
+        Fs=_ch("Sugar feed rate", "L/h", ctrl[:, CI.Fs], tv),
+        Foil=_ch("Oil flow rate", "L/h", ctrl[:, CI.Foil], tv),
+        Fa=_ch("Acid flow rate", "L/h", ctrl[:, CI.Fa], tv),
+        Fb=_ch("Base flow rate", "L/h", ctrl[:, CI.Fb], tv),
+        Fc=_ch("Cooling water flow rate", "L/h", ctrl[:, CI.Fc], tv),
+        Fh=_ch("Heating water flow rate", "L/h", ctrl[:, CI.Fh], tv),
+        Fw=_ch("Water injection rate", "L/h", ctrl[:, CI.Fw], tv),
+        Fpaa=_ch("PAA flow rate", "L/h", ctrl[:, CI.Fpaa], tv),
+        pressure=_ch("Air head pressure", "bar", ctrl[:, CI.pressure], tv),
+        Fremoved=_ch("Discharge rate", "L/h", ctrl[:, CI.F_discharge], tv),
         # Primary states
-        S=_ch("Substrate concentration", "g/L", st[:, 0], tv),
-        DO2=_ch("Dissolved oxygen", "mg/L", st[:, 1], tv),
+        S=_ch("Substrate concentration", "g/L", st[:, SI.S], tv),
+        DO2=_ch("Dissolved oxygen", "mg/L", st[:, SI.DO2], tv),
         X=_ch("Biomass concentration", "g/L", X_total, tv),
-        P=_ch("Penicillin concentration", "g/L", st[:, 3], tv),
-        V=_ch("Vessel volume", "L", st[:, 4], tv),
-        Wt=_ch("Vessel weight", "kg", st[:, 5], tv),
-        pH=_ch("pH", "pH", st[:, 6], tv),
-        T=_ch("Temperature", "K", st[:, 7], tv),
-        Q=_ch("Generated heat", "kJ", st[:, 8] / 1000.0, tv),
-        Viscosity=_ch("Viscosity", "cP", st[:, 9], tv),
-        Culture_age=_ch("Culture age", "h", st[:, 10], tv),
+        P=_ch("Penicillin concentration", "g/L", st[:, SI.P], tv),
+        V=_ch("Vessel volume", "L", st[:, SI.V], tv),
+        Wt=_ch("Vessel weight", "kg", st[:, SI.Wt], tv),
+        pH=_ch("pH", "pH", pH_H_to_pH(st[:, SI.pH_H]), tv),
+        T=_ch("Temperature", "K", st[:, SI.T], tv),
+        Q=_ch("Generated heat", "kJ", st[:, SI.Q] / 1000.0, tv),
+        Viscosity=_ch("Viscosity", "cP", st[:, SI.viscosity], tv),
+        Culture_age=_ch("Culture age", "h", st[:, SI.culture_age], tv),
         # Biomass regions
-        a0=_ch("Biomass A0 (growing)", "g/L", st[:, 11], tv),
-        a1=_ch("Biomass A1 (non-growing)", "g/L", st[:, 12], tv),
-        a3=_ch("Biomass A3 (degenerated)", "g/L", st[:, 13], tv),
-        a4=_ch("Biomass A4 (autolysed)", "g/L", st[:, 14], tv),
+        a0=_ch("Biomass A0 (growing)", "g/L", st[:, SI.a0], tv),
+        a1=_ch("Biomass A1 (non-growing)", "g/L", st[:, SI.a1], tv),
+        a3=_ch("Biomass A3 (degenerated)", "g/L", st[:, SI.a3], tv),
+        a4=_ch("Biomass A4 (autolysed)", "g/L", st[:, SI.a4], tv),
         # Vacuoles
-        n0=_ch("Vacuole n0", "-", st[:, 15], tv),
-        n1=_ch("Vacuole n1", "-", st[:, 16], tv),
-        n2=_ch("Vacuole n2", "-", st[:, 17], tv),
-        n3=_ch("Vacuole n3", "-", st[:, 18], tv),
-        n4=_ch("Vacuole n4", "-", st[:, 19], tv),
-        n5=_ch("Vacuole n5", "-", st[:, 20], tv),
-        n6=_ch("Vacuole n6", "-", st[:, 21], tv),
-        n7=_ch("Vacuole n7", "-", st[:, 22], tv),
-        n8=_ch("Vacuole n8", "-", st[:, 23], tv),
-        n9=_ch("Vacuole n9", "-", st[:, 24], tv),
-        nm=_ch("Vacuole nm", "-", st[:, 25], tv),
-        phi0=_ch("Mean vacuole volume", "-", st[:, 26], tv),
+        n0=_ch("Vacuole n0", "-", st[:, SI.n0], tv),
+        n1=_ch("Vacuole n1", "-", st[:, SI.n1], tv),
+        n2=_ch("Vacuole n2", "-", st[:, SI.n2], tv),
+        n3=_ch("Vacuole n3", "-", st[:, SI.n3], tv),
+        n4=_ch("Vacuole n4", "-", st[:, SI.n4], tv),
+        n5=_ch("Vacuole n5", "-", st[:, SI.n5], tv),
+        n6=_ch("Vacuole n6", "-", st[:, SI.n6], tv),
+        n7=_ch("Vacuole n7", "-", st[:, SI.n7], tv),
+        n8=_ch("Vacuole n8", "-", st[:, SI.n8], tv),
+        n9=_ch("Vacuole n9", "-", st[:, SI.n9], tv),
+        nm=_ch("Vacuole nm", "-", st[:, SI.nm], tv),
+        phi0=_ch("Mean vacuole volume", "-", st[:, SI.phi0], tv),
         # Gas phase
-        O2=_ch("O2 off-gas", "%", st[:, 2], tv),
-        CO2outgas=_ch("CO2 off-gas", "%", st[:, 27], tv),
-        CO2_d=_ch("Dissolved CO2", "mg/L", st[:, 28], tv),
+        O2=_ch("O2 off-gas", "%", st[:, SI.O2], tv),
+        CO2outgas=_ch("CO2 off-gas", "%", st[:, SI.CO2outgas], tv),
+        CO2_d=_ch("Dissolved CO2", "mg/L", st[:, SI.CO2_d], tv),
         OUR=_ch("Oxygen uptake rate", "g/min", OUR, tv),
         CER=_ch("Carbon evolution rate", "g/h", CER, tv),
         # Additional states
-        PAA=_ch("PAA concentration", "mg/L", st[:, 29], tv),
-        NH3=_ch("Nitrogen concentration", "mg/L", st[:, 30], tv),
-        mu_P_calc=_ch("Penicillin growth rate", "1/h", st[:, 31], tv),
-        mu_X_calc=_ch("Biomass growth rate", "1/h", st[:, 32], tv),
+        PAA=_ch("PAA concentration", "mg/L", st[:, SI.PAA], tv),
+        NH3=_ch("Nitrogen concentration", "mg/L", st[:, SI.NH3], tv),
+        mu_P_calc=_ch("Penicillin growth rate", "1/h", st[:, SI.mu_P_calc], tv),
+        mu_X_calc=_ch("Biomass growth rate", "1/h", st[:, SI.mu_X_calc], tv),
         # Reference channels
-        Fault_ref=_ch("Fault reference", "-", ctrl[:, 12], tv),
+        Fault_ref=_ch("Fault reference", "-", ctrl[:, CI.fault_ref], tv),
         Control_ref=_ch("Control reference", "-", np.full(N, float(ctrl_flags.PRBS)), tv),
         Batch_ref=_ch("Batch reference", "-", np.full(N, float(ctrl_flags.Batch_Num)), tv),
         # Offline measurements
@@ -515,7 +571,7 @@ def _assemble_batch_data(outputs, t_vec, N, h, ctrl_flags):
 # Carry / xs preparation (shared by single-batch and vmap paths)
 # ============================================================
 
-def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=None):
+def prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=None):
     """Build carry, xs, and t_ends for a single batch.
 
     `raman_key` is the jr.PRNGKey seed for the Raman noise random walk.
@@ -526,22 +582,17 @@ def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=N
     N = int(T / h)
     h_ode = h / ODE_SUBSTEPS
 
-    recipes = _precompute_all_recipes(N)
-    faults  = _precompute_fault_arrays(N, ctrl_flags.Faults)
+    recipes = precompute_all_recipes(N)
+    faults  = precompute_fault_arrays(N, ctrl_flags.Faults)
 
+    dist_names = list(DisturbanceArrays._fields)
     if disturbances is not None:
-        dist_arr = jnp.stack([
-            disturbances.distMuP[1:N + 1],
-            disturbances.distMuX[1:N + 1],
-            disturbances.distcs[1:N + 1],
-            disturbances.distcoil[1:N + 1],
-            disturbances.distabc[1:N + 1],
-            disturbances.distPAA[1:N + 1],
-            disturbances.distTcin[1:N + 1],
-            disturbances.distO_2in[1:N + 1],
-        ], axis=1)
+        dist_xs = {
+            name: jnp.asarray(getattr(disturbances, name)[1:N + 1])
+            for name in dist_names
+        }
     else:
-        dist_arr = jnp.zeros((N, 8))
+        dist_xs = {name: jnp.zeros(N) for name in dist_names}
 
     t_all    = jnp.arange(0, T + h, h)
     t_starts = t_all[:N]
@@ -550,7 +601,7 @@ def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=N
     xs = {
         "t_start":  t_starts,
         "t_end":    t_ends,
-        "dist":     dist_arr,
+        **dist_xs,
         "Fs_sp":          jnp.array(recipes["Fs"]),
         "Fg_sp":          jnp.array(recipes["Fg"]),
         "Foil_sp":        jnp.array(recipes["Foil"]),
@@ -576,8 +627,8 @@ def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=N
     state = SimulationState.from_initial_conditions(x0)
     state_arr = state.to_array()
 
-    pH_H_init = state_arr[6]
-    T_init    = state_arr[7]
+    pH_H_init = state_arr[StateIndex.pH_H]
+    T_init    = state_arr[StateIndex.T]
 
     if raman_key is None:
         raman_key = jr.PRNGKey(0)
@@ -591,8 +642,9 @@ def _prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=N
         jnp.array(1e-4),
         jnp.array(0.0),
         jnp.array(0.0),
-        jnp.zeros(66),
-        jnp.array(1, dtype=jnp.int32),
+        jnp.zeros(MUX_HISTORY_LENGTH),   # muX circular buffer
+        jnp.array(0, dtype=jnp.int32),   # muX write pointer
+        jnp.array(1, dtype=jnp.int32),   # step counter k
         raman_key,
         jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64),  # prev_spec
         jnp.array(0.0, dtype=jnp.float64),             # paa_pred_1 (i-1)
@@ -617,6 +669,8 @@ def indpensim(
     solver: str = "dopri5",
     raman_key: Optional[jr.PRNGKey] = None,
     raman_enabled: bool = False,
+    ode_rtol: float = ODE_RTOL,
+    ode_atol: float = ODE_ATOL,
 ) -> BatchData:
     """Main simulation function.
 
@@ -627,17 +681,20 @@ def indpensim(
     (stored in BatchData.Raman_Spec) and a PLS-regressed PAA prediction
     (stored in BatchData.PAA_pred). When False, those channels are zero-filled
     and the Raman/PLS ops are DCE'd from the JIT graph.
+
+    `ode_rtol` / `ode_atol` tune the adaptive-step controller in
+    ``solve_step``. Defaults match MATLAB ode45 for parity.
     """
     if controller is not None:
         return _indpensim_python_loop(
             x0, h, T, params, ctrl_flags, disturbances, controller, solver,
         )
 
-    carry_init, xs, t_ends, N, h_ode = _prepare_scan_inputs(
+    carry_init, xs, t_ends, N, h_ode = prepare_scan_inputs(
         x0, h, T, params, ctrl_flags, disturbances, raman_key=raman_key,
     )
 
-    final_carry, outputs = _run_scan(
+    final_carry, outputs = run_scan(
         carry_init, xs, params,
         jnp.array(h), jnp.array(h_ode),
         jnp.array(ctrl_flags.pH_sp), jnp.array(ctrl_flags.T_sp),
@@ -645,247 +702,19 @@ def indpensim(
         inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
         vis_flag=ctrl_flags.Vis, solver_type=solver,
         raman_enabled=raman_enabled,
+        ode_rtol=jnp.array(ode_rtol), ode_atol=jnp.array(ode_atol),
     )
 
-    return _assemble_batch_data(outputs, t_ends, N, h, ctrl_flags)
-
-
-# ============================================================
-# Legacy Python-loop version (for custom controllers)
-# ============================================================
-
-def _indpensim_python_loop(
-    x0: InitialConditions,
-    h: float,
-    T: float,
-    params: ModelParameters,
-    ctrl_flags: ControlFlags,
-    disturbances: Optional[DisturbanceArrays] = None,
-    controller: Optional[Callable] = None,
-    solver: str = "dopri5",
-) -> BatchData:
-    """Python-loop simulation for custom controllers."""
-    if controller is None:
-        controller = _default_controller_legacy
-
-    N = int(T / h)
-    h_ode = h / ODE_SUBSTEPS
-    t = jnp.arange(0, T + h, h)
-
-    batch = BatchData.create(h, T)
-    state = SimulationState.from_initial_conditions(x0)
-
-    if solver == "rk4":
-        step_fn = lambda **kw: solve_step_rk4(n_sub_steps=ODE_SUBSTEPS, **kw)
-    elif solver == "euler":
-        step_fn = lambda **kw: solve_step_euler(n_sub_steps=ODE_SUBSTEPS, **kw)
-    elif solver in ["dopri5", "tsit5", "kvaerno5"]:
-        step_fn = lambda **kw: solve_step(solver_type=solver, **kw)
-    else:
-        step_fn = lambda **kw: solve_step_rk4(n_sub_steps=ODE_SUBSTEPS, **kw)
-
-    step_fn_jitted = jax.jit(step_fn, static_argnames=["inhib_flag", "dist_flag", "viscosity_flag"])
-
-    if disturbances is not None:
-        dist_np = {k: np.array(v) for k, v in zip(
-            ["distMuP", "distMuX", "distcs", "distcoil", "distabc", "distPAA", "distTcin", "distO_2in"],
-            disturbances,
-        )}
-    else:
-        dist_np = None
-
-    for k in range(1, N + 1):
-        if k % 100 == 0:
-            print(f"{k}/{N}", flush=True)
-
-        if k == 1:
-            batch = _update_channel(batch, "S", 0, float(state.S), 0.0)
-            batch = _update_channel(batch, "DO2", 0, float(state.DO2), 0.0)
-            batch = _update_channel(batch, "X", 0, float(state.a0 + state.a1 + state.a3 + state.a4), 0.0)
-            batch = _update_channel(batch, "P", 0, float(state.P), 0.0)
-            batch = _update_channel(batch, "V", 0, float(state.V), 0.0)
-            batch = _update_channel(batch, "pH", 0, float(state.pH_H), 0.0)
-            batch = _update_channel(batch, "T", 0, float(state.T), 0.0)
-            batch = _update_channel(batch, "Fc", 0, 1e-4, 0.0)
-            batch = _update_channel(batch, "Fh", 0, 1e-4, 0.0)
-            batch = _update_channel(batch, "Fa", 0, 0.0, 0.0)
-            batch = _update_channel(batch, "Fb", 0, 0.0, 0.0)
-
-        if dist_np is not None:
-            dist = tuple(float(dist_np[n][k]) for n in
-                         ["distMuP", "distMuX", "distcs", "distcoil", "distabc", "distPAA", "distTcin", "distO_2in"])
-        else:
-            dist = (0.0,) * 8
-
-        inputs, batch = controller(batch, k, h, T, ctrl_flags, disturbances)
-
-        if (ctrl_flags.Inhib in (1, 2)) and k > 65:
-            mu_X_history = batch.mu_X_calc.y[k - 66: k - 1]
-            diffs = np.diff(mu_X_history)
-            if int(np.sum(diffs < 0)) >= 63:
-                params = eqx.tree_at(lambda p: p.mux_max, params, float(batch.mu_X_calc.y[k - 2]) * 5.0)
-
-        state = eqx.tree_at(lambda s: s.mu_P_calc, state, jnp.array(0.0))
-        state = eqx.tree_at(lambda s: s.mu_X_calc, state, jnp.array(0.0))
-
-        state = step_fn_jitted(
-            state=state, params=params, inputs=inputs,
-            t_start=float(t[k - 1]), t_end=float(t[k]), h_ode=h_ode,
-            inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
-            viscosity_flag=ctrl_flags.Vis, disturbances=dist,
-        )
-
-        idx = k - 1
-        t_val = float(t[k])
-        batch = _update_channel(batch, "Fg", idx, inputs.Fg, t_val)
-        batch = _update_channel(batch, "RPM", idx, inputs.RPM, t_val)
-        batch = _update_channel(batch, "Fs", idx, inputs.Fs, t_val)
-        batch = _update_channel(batch, "Foil", idx, inputs.Foil, t_val)
-        batch = _update_channel(batch, "Fa", idx, inputs.Fa, t_val)
-        batch = _update_channel(batch, "Fb", idx, inputs.Fb, t_val)
-        batch = _update_channel(batch, "Fc", idx, inputs.Fc, t_val)
-        batch = _update_channel(batch, "Fh", idx, inputs.Fh, t_val)
-        batch = _update_channel(batch, "Fw", idx, inputs.Fw, t_val)
-        batch = _update_channel(batch, "Fpaa", idx, inputs.Fpaa, t_val)
-        batch = _update_channel(batch, "pressure", idx, inputs.pressure, t_val)
-        batch = _update_channel(batch, "Fremoved", idx, inputs.Fremoved, t_val)
-        batch = _update_channel(batch, "S", idx, float(state.S), t_val)
-        batch = _update_channel(batch, "DO2", idx, float(state.DO2), t_val)
-        batch = _update_channel(batch, "O2", idx, float(state.O2), t_val)
-        batch = _update_channel(batch, "P", idx, float(state.P), t_val)
-        batch = _update_channel(batch, "V", idx, float(state.V), t_val)
-        batch = _update_channel(batch, "Wt", idx, float(state.Wt), t_val)
-        batch = _update_channel(batch, "pH", idx, float(state.pH_H), t_val)
-        batch = _update_channel(batch, "T", idx, float(state.T), t_val)
-        batch = _update_channel(batch, "Q", idx, float(state.Q) / 1000.0, t_val)
-        batch = _update_channel(batch, "Viscosity", idx, float(state.viscosity), t_val)
-        batch = _update_channel(batch, "Culture_age", idx, float(state.culture_age), t_val)
-        batch = _update_channel(batch, "a0", idx, float(state.a0), t_val)
-        batch = _update_channel(batch, "a1", idx, float(state.a1), t_val)
-        batch = _update_channel(batch, "a3", idx, float(state.a3), t_val)
-        batch = _update_channel(batch, "a4", idx, float(state.a4), t_val)
-        batch = _update_channel(batch, "X", idx, float(state.a0 + state.a1 + state.a3 + state.a4), t_val)
-        for _ni in range(10):
-            batch = _update_channel(batch, f"n{_ni}", idx, float(state.n[_ni]), t_val)
-        batch = _update_channel(batch, "nm", idx, float(state.nm), t_val)
-        batch = _update_channel(batch, "phi0", idx, float(state.phi0), t_val)
-        batch = _update_channel(batch, "CO2outgas", idx, float(state.CO2outgas), t_val)
-        batch = _update_channel(batch, "CO2_d", idx, float(state.CO2_d), t_val)
-        batch = _update_channel(batch, "PAA", idx, float(state.PAA), t_val)
-        batch = _update_channel(batch, "NH3", idx, float(state.NH3), t_val)
-        batch = _update_channel(batch, "mu_P_calc", idx, float(state.mu_P_calc), t_val)
-        batch = _update_channel(batch, "mu_X_calc", idx, float(state.mu_X_calc), t_val)
-
-        Fg_v = inputs.Fg
-        O2_v = float(state.O2)
-        CO2_v = float(state.CO2outgas)
-        OUR = (32 * Fg_v / 22.4) * (O2_INLET_FRACTION - O2_v * (0.7902 / (1 - O2_v - CO2_v / 100.0 + 1e-10)))
-        CER = (44 * Fg_v / 22.4) * (0.65 * CO2_v / 100.0 * (0.7902 / (1 - O2_INLET_FRACTION - CO2_v / 100.0 + 1e-10) - 0.033))
-        batch = _update_channel(batch, "OUR", idx, OUR, t_val)
-        batch = _update_channel(batch, "CER", idx, CER, t_val)
-        batch = _update_channel(batch, "Fault_ref", idx, float(inputs.Fault_ref), t_val)
-        batch = _update_channel(batch, "Control_ref", idx, float(ctrl_flags.PRBS), t_val)
-        batch = _update_channel(batch, "Batch_ref", idx, float(ctrl_flags.Batch_Num), t_val)
-
-        Off_m = ctrl_flags.Off_line_m
-        Off_d = ctrl_flags.Off_line_delay
-        if (abs(t_val % Off_m) < h / 2.0 or k == 1 or k == N) and k > Off_d:
-            d = Off_d
-            batch = _update_channel(batch, "P_offline", idx, float(batch.P.y[idx - d]), t_val)
-            batch = _update_channel(batch, "X_offline", idx, float(batch.X.y[idx - d]), t_val)
-            batch = _update_channel(batch, "PAA_offline", idx, float(batch.PAA.y[idx - d]), t_val)
-            batch = _update_channel(batch, "NH3_offline", idx, float(batch.NH3.y[idx - d]), t_val)
-            batch = _update_channel(batch, "Viscosity_offline", idx, float(batch.Viscosity.y[idx - d]), t_val)
-        else:
-            for ch_name in ["P_offline", "X_offline", "PAA_offline", "NH3_offline", "Viscosity_offline"]:
-                batch = _update_channel(batch, ch_name, idx, float("nan"), t_val)
-
-    return batch
-
-
-def _default_controller_legacy(batch, k, h, T, ctrl_flags, disturbances=None):
-    """Legacy default controller with Python branching."""
-    sbc = get_sbc_inputs(k)
-    Fs, Fg, Foil = sbc["Fs"], sbc["Fg"], sbc["Foil"]
-    pressure, F_discharge = sbc["pressure"], sbc["F_discharge"]
-    Fw, Fpaa = sbc["Fw"], sbc["Fpaa"]
-
-    pH_sp = ctrl_flags.pH_sp
-    if k <= 2:
-        ph_err = pH_sp - (-jnp.log10(batch.pH.y[0]))
-        ph_err1 = ph_err
-        ph = -jnp.log10(batch.pH.y[0])
-        ph1 = ph; ph2 = ph
-    else:
-        ph_err = pH_sp - (-jnp.log10(batch.pH.y[k - 2]))
-        ph_err1 = pH_sp - (-jnp.log10(batch.pH.y[k - 3]))
-        ph = -jnp.log10(batch.pH.y[k - 2])
-        ph1 = -jnp.log10(batch.pH.y[k - 3])
-        ph2 = -jnp.log10(batch.pH.y[k - 4]) if k > 3 else ph1
-
-    if ph_err >= -PH_DEADBAND:
-        Fb = pid_controller(_prev(batch, "Fb", k), float(ph_err), float(ph_err1),
-                            float(ph), float(ph1), float(ph2),
-                            0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h)
-        Fa = 0.0
-    elif ph_err <= -PH_DEADBAND:
-        Fa = pid_controller(_prev(batch, "Fa", k), float(ph_err), float(ph_err1),
-                            float(ph), float(ph1), float(ph2),
-                            0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h)
-        Fb = _prev(batch, "Fb", k) * 0.5
-    else:
-        Fa = 0.0; Fb = 0.0
-
-    T_sp = ctrl_flags.T_sp
-    if k <= 2:
-        te = T_sp - float(batch.T.y[0]); te1 = te
-        tmp = float(batch.T.y[0]); tmp1 = tmp; tmp2 = tmp
-    else:
-        te = T_sp - float(batch.T.y[k - 2]); te1 = T_sp - float(batch.T.y[k - 3])
-        tmp = float(batch.T.y[k - 2]); tmp1 = float(batch.T.y[k - 3])
-        tmp2 = float(batch.T.y[k - 4]) if k > 3 else tmp1
-
-    if te <= TEMP_DEADBAND:
-        Fc = pid_controller(_prev(batch, "Fc", k), float(te), float(te1), tmp, tmp1, tmp2,
-                            0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h)
-        Fh = _prev(batch, "Fh", k) * 0.1
-    else:
-        Fh = pid_controller(_prev(batch, "Fc", k), float(te), float(te1), tmp, tmp1, tmp2,
-                            0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h)
-        Fc = _prev(batch, "Fc", k) * 0.3
-
-    Fc = max(Fc, FLOW_MIN); Fh = max(Fh, FLOW_MIN)
-    Fg, pressure, Fs, Fb, Fc, T_err, pH_err_s, fault = apply_faults(
-        k, ctrl_flags.Faults, Fg, pressure, Fs, Fb, Fc)
-
-    inputs = ControlInputs(
-        Fg=Fg, RPM=100.0, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb, Fc=Fc, Fh=Fh,
-        Fw=Fw, Fpaa=Fpaa, pressure=pressure, viscosity=4.0,
-        Fremoved=F_discharge, NH3_shots=0.0, Fault_ref=1 if fault else 0)
-    return inputs, batch
-
-
-# ============================================================
-# Utilities
-# ============================================================
-
-def _update_channel(batch, name, idx, y_val, t_val):
-    ch = getattr(batch, name)
-    new_y = ch.y.at[idx].set(y_val)
-    new_t = ch.t.at[idx].set(t_val)
-    new_ch = eqx.tree_at(lambda c: (c.y, c.t), ch, (new_y, new_t))
-    return eqx.tree_at(lambda b: getattr(b, name), batch, new_ch)
-
-
-def _prev(batch, name, k):
-    return float(getattr(batch, name).y[0] if k == 1 else getattr(batch, name).y[k - 2])
+    return assemble_batch_data(outputs, t_ends, N, h, ctrl_flags)
 
 
 def compute_batch_statistics(batch: BatchData, h: float) -> BatchStatistics:
     """Compute batch production statistics."""
-    P_harvested_during = float(jnp.sum(batch.Fremoved.y * batch.P.y) * h)
+    # Fremoved is stored as negative (outflow convention from MATLAB).
+    # Negate to get the positive mass of penicillin removed from the vessel.
+    P_harvested_during = float(-jnp.sum(batch.Fremoved.y * batch.P.y) * h)
     P_end = float(batch.V.y[-1] * batch.P.y[-1])
-    P_total = P_end - P_harvested_during
+    P_total = P_end + P_harvested_during
     batch_length = float(batch.V.t[-1])
     return BatchStatistics(
         penicillin_harvested_during_batch=P_harvested_during,

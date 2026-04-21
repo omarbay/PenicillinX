@@ -61,7 +61,7 @@ Homepage = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator"
 Documentation = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator#readme"
 
 [tool.setuptools.packages.find]
-where = ["."]
+where = ["Python conversion"]
 include = ["indpensim*", "orchestrator*"]
 
 [tool.black]
@@ -80,6 +80,10 @@ warn_unused_ignores = true
 plugins = []
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["Python conversion/tests"]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"
+pythonpath = ["Python conversion"]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+]

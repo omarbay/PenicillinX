@@ -314,7 +314,8 @@ class TestMatlabParity:
         """Custom fault on same variable as MATLAB fault overrides MATLAB."""
         # MATLAB fault 1: Fg stuck at 20 during k=100-120
         Fg, pres, Fs, Fb, Fc = 30.0, 1.0, 80.0, 5.0, 100.0
-        matlab_Fg, _, _, _, _, _, _, _ = apply_faults(110, 1, Fg, pres, Fs, Fb, Fc)
+        matlab_result = apply_faults(110, 1, Fg, pres, Fs, Fb, Fc)
+        matlab_Fg = matlab_result.fg
         assert matlab_Fg == 20.0  # MATLAB stuck value
 
         # Custom fault overrides Fg to 10

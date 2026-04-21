@@ -22,12 +22,42 @@ Reference: indpensim_ode.m lines 1-579
 from __future__ import annotations
 
 import jax.numpy as jnp
-import jax
 from jaxtyping import Array, Float
-import equinox as eqx
 
 from indpensim.core.types import SimulationState, ControlInputs
 from indpensim.core.parameters import ModelParameters
+from indpensim.core.chemistry import (
+    pH_H_to_pH,
+    clamp_viscosity,
+    sphere_volume,
+)
+from indpensim.constants import (
+    BROTH_BASE_DENSITY_KG_M3,
+    GRAVITY,
+    PRESSURE_PA_TO_BAR,
+    INHIBITION_TANH_SCALE,
+    MU_H_DEFAULT_NO_INHIB,
+    PENICILLIN_INHIBITION_SCALE,
+    VACUOLE_INITIAL_RADIUS,
+    POWER_LAW_COEFF,
+    POWER_LAW_EXP,
+    O2_MW,
+    CO2_MW,
+    AIR_MW,
+    MOLAR_VOLUME_STP,
+    OFFGAS_MIN_FRACTION,
+    HENRYS_CO2_A,
+    HENRYS_CO2_B,
+    HENRYS_CO2_C,
+    KW_WATER,
+    PH_UNDERFLOW_MIN,
+    PH_H_FLOOR,
+    VISCOSITY_SCALING,
+    EVAP_RATE_EXP,
+    AERATION_FLOW_EXP,
+    MIN_PER_HR,
+    O2_UNIT_CONV,
+)
 
 
 def compute_derivatives(
@@ -75,6 +105,10 @@ def compute_derivatives(
     V = state.V                   # Volume [L]
     Wt = state.Wt                 # Weight [kg]
     pH_H = state.pH_H             # H+ concentration [mol/L]
+    # Two-sided clamp: PH_H_FLOOR prevents the basic-branch Kw/pH_H² term from
+    # becoming positively unstable (occurs when pH drifts above ~8, e.g. during
+    # aggressive drainage).  PH_UNDERFLOW_MIN guards sqrt_arg against log10(0).
+    pH_H = jnp.maximum(pH_H, PH_H_FLOOR)
     T = state.T                   # Temperature [K]
     Q = state.Q                   # Heat [kJ]
     viscosity = state.viscosity   # Viscosity [cP]
@@ -216,10 +250,8 @@ def compute_derivatives(
     F_discharge = inputs.Fremoved
     
     # Handle viscosity source
-    if viscosity_flag == 0:
-        viscosity = viscosity  # Use simulated
-    else:
-        viscosity = inputs.viscosity  # Use input
+    if viscosity_flag != 0:
+        viscosity = inputs.viscosity  # Use input; otherwise keep simulated value
     
     # Apply disturbances
     if dist_flag == 1:
@@ -237,7 +269,7 @@ def compute_derivatives(
     # =========================================================================
     
     # Broth density
-    pho_b = 1100.0 + P + a0 + a1 + a3 + a4
+    pho_b = BROTH_BASE_DENSITY_KG_M3 + P + a0 + a1 + a3 + a4
     
     # Total biomass
     total_X = a0 + a1 + a3 + a4
@@ -250,15 +282,19 @@ def compute_derivatives(
     h_b = h_b * (1.0 - epsilon)  # Ungassed height
     
     # Log mean pressure (lines 237-240)
-    pressure_bottom = 1.0 + pressure + (pho_b * h_b) * 9.81 * 1e-5
+    pressure_bottom = 1.0 + pressure + (pho_b * h_b) * GRAVITY * PRESSURE_PA_TO_BAR
     pressure_top = 1.0 + pressure
-    log_mean_pressure = (pressure_bottom - pressure_top) / (
-        jnp.log(pressure_bottom / pressure_top) + 1e-10
+    pressure_ratio = pressure_bottom / pressure_top
+    # L'Hôpital fallback: when top ≈ bottom, log(ratio) → 0 and ratio → 1, so use arithmetic mean
+    log_mean_pressure = jnp.where(
+        jnp.abs(pressure_ratio - 1.0) < 1e-6,
+        (pressure_bottom + pressure_top) / 2.0,
+        (pressure_bottom - pressure_top) / jnp.log(pressure_ratio),
     )
     total_pressure = log_mean_pressure
     
     # Ensure minimum viscosity (MATLAB: if viscosity < 4, set to 1)
-    viscosity = jnp.where(viscosity < 4.0, 1.0, viscosity)
+    viscosity = clamp_viscosity(viscosity)
     
     # Saturation DO2 (line 243)
     DOstar_tp = (total_pressure * O_2_in) / Henrys_c  # [mg/L]
@@ -267,11 +303,19 @@ def compute_derivatives(
     # Inhibition terms (lines 246-301)
     # =========================================================================
     
+    # Pre-compute DO2 inhibition — identical formula in inhib_flag 1 and 2
+    DO_2_inhib_X = INHIBITION_TANH_SCALE * (1.0 - jnp.tanh(A_inhib * (X_crit_DO2 * DOstar_tp - DO2)))
+    DO_2_inhib_P = INHIBITION_TANH_SCALE * (1.0 - jnp.tanh(A_inhib * (P_crit_DO2 * DOstar_tp - DO2)))
+
+    # Hydrolysis rate — used by inhib_flag 1 and 2 (pH_H clamped at top; use utility)
+    pH_val = pH_H_to_pH(pH_H)
+    k4 = jnp.exp(B_1 + B_2 * pH_val + B_3 * T + B_4 * pH_val**2 + B_5 * T**2)
+
     if inhib_flag == 0:
         pH_inhib = 1.0
         NH3_inhib = 1.0
         T_inhib = 1.0
-        mu_h_used = 0.003
+        mu_h_used = MU_H_DEFAULT_NO_INHIB
         DO_2_inhib_X = 1.0
         DO_2_inhib_P = 1.0
         CO2_inhib = 1.0
@@ -283,42 +327,29 @@ def compute_derivatives(
         NH3_inhib = 1.0
         T_inhib = 1.0  # Simplified
         CO2_inhib = 1.0
-        
-        # DO2 inhibition
-        DO_2_inhib_X = 0.5 * (1.0 - jnp.tanh(A_inhib * (X_crit_DO2 * DOstar_tp - DO2)))
-        DO_2_inhib_P = 0.5 * (1.0 - jnp.tanh(A_inhib * (P_crit_DO2 * DOstar_tp - DO2)))
-        
         PAA_inhib_X = 1.0
         PAA_inhib_P = 1.0
-        
-        # Hydrolysis rate from pH and T
-        pH_val = -jnp.log10(jnp.maximum(pH_H, 1e-14))
-        k4 = jnp.exp(B_1 + B_2 * pH_val + B_3 * T + B_4 * pH_val**2 + B_5 * T**2)
+
+        # Hydrolysis rate from pH and T (pH_H clamped at top; use utility)
         mu_h_used = k4
     else:  # inhib_flag == 2 (full inhibition)
         # pH inhibition
         pH_inhib = 1.0 / (1.0 + pH_H / K1 + K2 / pH_H)
-        
+
         # NH3 inhibition
-        NH3_inhib = 0.5 * (1.0 - jnp.tanh(A_inhib * (X_crit_N - NH3)))
-        
+        NH3_inhib = INHIBITION_TANH_SCALE * (1.0 - jnp.tanh(A_inhib * (X_crit_N - NH3)))
+
         # Temperature inhibition (MATLAB line ~280: no clamp, can go negative at extreme T)
         T_inhib = k_g * jnp.exp(-Eg / (R * T)) - k_d * jnp.exp(-Ed / (R * T))
-        
+
         # CO2 inhibition
-        CO2_inhib = 0.5 * (1.0 + jnp.tanh(A_inhib * (X_crit_CO2 - CO2_d * 1000.0)))
-        
-        # DO2 inhibition
-        DO_2_inhib_X = 0.5 * (1.0 - jnp.tanh(A_inhib * (X_crit_DO2 * DOstar_tp - DO2)))
-        DO_2_inhib_P = 0.5 * (1.0 - jnp.tanh(A_inhib * (P_crit_DO2 * DOstar_tp - DO2)))
-        
+        CO2_inhib = INHIBITION_TANH_SCALE * (1.0 + jnp.tanh(A_inhib * (X_crit_CO2 - CO2_d * 1000.0)))
+
         # PAA inhibition
-        PAA_inhib_X = 0.5 * (1.0 + jnp.tanh(X_crit_PAA - PAA))
-        PAA_inhib_P = 0.5 * (1.0 + jnp.tanh(-P_crit_PAA + PAA))
-        
+        PAA_inhib_X = INHIBITION_TANH_SCALE * (1.0 + jnp.tanh(X_crit_PAA - PAA))
+        PAA_inhib_P = INHIBITION_TANH_SCALE * (1.0 + jnp.tanh(-P_crit_PAA + PAA))
+
         # Hydrolysis rate
-        pH_val = -jnp.log10(jnp.maximum(pH_H, 1e-14))
-        k4 = jnp.exp(B_1 + B_2 * pH_val + B_3 * T + B_4 * pH_val**2 + B_5 * T**2)
         mu_h_used = k4
     
     # =========================================================================
@@ -326,7 +357,7 @@ def compute_derivatives(
     # =========================================================================
     
     # Penicillin inhibition curve
-    P_inhib = 2.5 * P_std_dev * (
+    P_inhib = PENICILLIN_INHIBITION_SCALE * P_std_dev * (
         (P_std_dev * jnp.sqrt(2.0 * jnp.pi))**(-1) *
         jnp.exp(-0.5 * ((s - mean_P) / P_std_dev)**2)
     )
@@ -354,8 +385,8 @@ def compute_derivatives(
     # Vacuole volume calculation
     # MATLAB lines 332-338: k=2:10, n counter starts at 17 → uses y(17:25) = n1..n9
     # phi[0] = phi0; phi[k] = (4π r_mean_k³/3) * n[k] * delta_r for k=1..9
-    r_means = 1.5e-4 + jnp.arange(9) * delta_r
-    phi_new = (4.0 * jnp.pi * r_means**3 / 3.0) * n[1:] * delta_r
+    r_means = VACUOLE_INITIAL_RADIUS + jnp.arange(9) * delta_r
+    phi_new = sphere_volume(r_means) * n[1:] * delta_r
     phi = jnp.concatenate([phi0[None], phi_new])
     v_2 = jnp.sum(phi)
     
@@ -414,7 +445,7 @@ def compute_derivatives(
     # =========================================================================
     
     # Evaporation rate
-    F_evp = V * alpha_evp * (jnp.exp(2.5 * (T - T0) / (Tv - T0)) - 1.0)
+    F_evp = V * alpha_evp * (jnp.exp(EVAP_RATE_EXP * (T - T0) / (Tv - T0)) - 1.0)
     
     # Feed density
     pho_feed = c_s / 1000.0 * pho_g + (1.0 - c_s / 1000.0) * pho_w
@@ -462,7 +493,7 @@ def compute_derivatives(
     N_rot = RPM / 60.0
     D_imp = 2.0 * r_imp
     unaerated_power = n_imp * Po * pho_b * N_rot**3 * D_imp**5
-    P_g = 0.706 * ((unaerated_power**2 * N_rot * D_imp**3) / (Fg**0.56 + 1e-10))**0.45
+    P_g = POWER_LAW_COEFF * ((unaerated_power**2 * N_rot * D_imp**3) / (Fg**AERATION_FLOW_EXP + 1e-10))**POWER_LAW_EXP
     P_n = P_g / (unaerated_power + 1e-10)
     variable_power = n_imp * Po * pho_b * N_rot**3 * D_imp**5 * P_n / 1000.0
     
@@ -487,14 +518,14 @@ def compute_derivatives(
     
     # Aeration power
     P_air = (
-        V_s * R * T * V_m / (22.4 * h_b) *
-        jnp.log(1.0 + pho_b * 9.81 * h_b / (pressure_top * 1e5))
+        V_s * R * T * V_m / (MOLAR_VOLUME_STP * h_b) *
+        jnp.log(1.0 + pho_b * GRAVITY * h_b / (pressure_top * 1e5))
     )
     P_t1 = variable_power + P_air
     
     # Ensure minimum viscosity before kLa calculation (MATLAB line 456: viscosity <= 4 -> 1)
-    viscosity = jnp.where(viscosity <= 4.0, 1.0, viscosity)
-    vis_scaled = viscosity / 100.0
+    viscosity = clamp_viscosity(viscosity)
+    vis_scaled = viscosity / VISCOSITY_SCALING
     oil_f = Foil / V
     
     # kLa calculation
@@ -512,19 +543,20 @@ def compute_derivatives(
     # =========================================================================
     
     Vg = epsilon * V_m
-    Qfg_in = 60.0 * Fg * 1000.0 * 32.0 / 22.4
+    Qfg_in = MIN_PER_HR * Fg * 1000.0 * O2_MW / MOLAR_VOLUME_STP
     # Clamp denominator: N2 fraction can't realistically drop below ~1% (guards NaN)
-    offgas_denom = jnp.maximum(1.0 - O2 - CO2outgas / 100.0, 0.01)
-    Qfg_out = 60.0 * Fg * (N2_in / offgas_denom) * 1000.0 * 32.0 / 22.4
-    
-    dO2_dt = (Qfg_in * O_2_in - Qfg_out * O2 - 0.001 * OTR * V_m * 60.0) / (Vg * 28.97 * 1000.0 / 22.4)
+    offgas_denom = jnp.maximum(1.0 - O2 - CO2outgas / 100.0, OFFGAS_MIN_FRACTION)
+    Qfg_out = MIN_PER_HR * Fg * (N2_in / offgas_denom) * 1000.0 * O2_MW / MOLAR_VOLUME_STP
+
+    dO2_dt = (Qfg_in * O_2_in - Qfg_out * O2 - O2_UNIT_CONV * OTR * V_m * MIN_PER_HR) / (Vg * AIR_MW * 1000.0 / MOLAR_VOLUME_STP)
     
     # =========================================================================
     # pH dynamics (lines 477-504)
     # =========================================================================
     
     pH_dis = Fs + Foil + Fb + Fa + F_discharge + Fw
-    pH_val = -jnp.log10(jnp.maximum(pH_H, 1e-14))
+    # pH_H clamped at top; use utility (avoids log10(0))
+    pH_val = pH_H_to_pH(pH_H)
 
     # Determine if acidic or basic
     is_acidic = pH_val < 7.0
@@ -534,25 +566,26 @@ def compute_derivatives(
     ca = jnp.where(is_acidic, abc, -abc)
 
     # MATLAB line 490: when basic, transform y(7) to [OH-]-[H+] before B calc
-    # y(7) = (1e-14/y(7) - y(7))
-    pH_H_basic = 1e-14 / jnp.maximum(pH_H, 1e-30) - pH_H
+    # y(7) = (Kw/y(7) - y(7)); pH_H already clamped so division is safe
+    pH_H_basic = KW_WATER / pH_H - pH_H
     pH_H_used = jnp.where(is_acidic, pH_H, pH_H_basic)
 
     # H+ balance (MATLAB line 494: uses transformed y(7) in basic case)
     B = (pH_H_used * V + ca * Fa * h_ode + cb * Fb * h_ode) / (V + Fb * h_ode + Fa * h_ode)
     B = -B
 
-    # pH derivative
+    # pH derivative; sqrt guard prevents NaN when B² + 4Kw dips below zero numerically
     # Acidic (MATLAB line 502): uses pH_H for equilibrium relaxation
     # Basic  (MATLAB line 498): uses transformed pH_H_basic for equilibrium relaxation
+    _sqrt_arg = jnp.maximum(B**2 + 4.0 * KW_WATER, PH_UNDERFLOW_MIN)
     dpH_H_dt = jnp.where(
         is_acidic,
         gamma1 * (r_b0 + r_e1 + r_d4 + r_d1 + m_ph * X_t) +
         gamma1 * r_p + gamma2 * pH_dis +
-        ((-B + jnp.sqrt(B**2 + 4e-14)) / 2.0 - pH_H),
+        ((-B + jnp.sqrt(_sqrt_arg)) / 2.0 - pH_H),
         -gamma1 * (r_b0 + r_e1 + r_d4 + r_d1 + m_ph * X_t) -
         gamma1 * r_p - gamma2 * pH_dis +
-        ((-B - jnp.sqrt(B**2 + 4e-14)) / 2.0 - pH_H_basic)
+        ((-B - jnp.sqrt(_sqrt_arg)) / 2.0 - pH_H_basic)
     )
     
     # =========================================================================
@@ -602,13 +635,13 @@ def compute_derivatives(
     CER = total_X_CO2 * q_co2 * V
     
     dCO2outgas_dt = (
-        (60.0 * Fg * 44.0 * 1000.0 / 22.4) * C_CO2_in +
+        (MIN_PER_HR * Fg * CO2_MW * 1000.0 / MOLAR_VOLUME_STP) * C_CO2_in +
         CER -
-        (60.0 * Fg * 44.0 * 1000.0 / 22.4) * CO2outgas
-    ) / (Vg * 28.97 * 1000.0 / 22.4)
+        (MIN_PER_HR * Fg * CO2_MW * 1000.0 / MOLAR_VOLUME_STP) * CO2outgas
+    ) / (Vg * AIR_MW * 1000.0 / MOLAR_VOLUME_STP)
     
     # Dissolved CO2
-    Henrys_c_co2 = jnp.exp(11.25 - 395.9 / jnp.maximum(T - 175.9, 1.0)) / (44.0 * 100.0)
+    Henrys_c_co2 = jnp.exp(HENRYS_CO2_A - HENRYS_CO2_B / jnp.maximum(T - HENRYS_CO2_C, 1.0)) / (CO2_MW * 100.0)
     C_star_CO2 = total_pressure * CO2outgas / Henrys_c_co2
     dCO2_d_dt = kla * delta_c_0 * (C_star_CO2 - CO2_d) - CO2_d * dilution / V
     

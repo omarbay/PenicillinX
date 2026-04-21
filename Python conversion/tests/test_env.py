@@ -1,6 +1,7 @@
 """Tests for orchestrator.env.FermentationEnv."""
 
 import pytest
+from unittest.mock import patch
 
 from orchestrator.env import FermentationEnv
 from orchestrator.schemas import Action, Observation, RewardInfo
@@ -8,11 +9,24 @@ from orchestrator.rewards import no_reward, penicillin_yield_reward
 
 
 @pytest.fixture
-def env():
-    """Create and reset a FermentationEnv with deterministic seed."""
+def fresh_env():
+    """FermentationEnv that has been reset but not stepped."""
     e = FermentationEnv(seed=42)
     e.reset()
     return e
+
+
+@pytest.fixture
+def stepped_env(fresh_env):
+    """FermentationEnv that has been reset and stepped once."""
+    fresh_env.step()
+    return fresh_env
+
+
+# Keep backward-compatible alias for existing tests
+@pytest.fixture
+def env(fresh_env):
+    return fresh_env
 
 
 class TestReset:
@@ -174,3 +188,149 @@ class TestDeterminism:
         o2, _, _, _ = e2.step()
         assert o1.penicillin == pytest.approx(o2.penicillin, rel=1e-6)
         assert o1.biomass == pytest.approx(o2.biomass, rel=1e-6)
+
+
+class TestSolverFailurePath:
+    def test_solver_exception_sets_done(self, fresh_env):
+        """RuntimeError from step_simulation → done=True without crashing."""
+        with patch("orchestrator.env.step_simulation", side_effect=RuntimeError("ODE diverged")):
+            obs, reward, done, info = fresh_env.step()
+        assert done is True
+        assert fresh_env.done is True
+
+    def test_solver_value_error_sets_done(self, fresh_env):
+        """ValueError from step_simulation (JAX wraps solver failures in ValueError) → done=True."""
+        with patch("orchestrator.env.step_simulation", side_effect=ValueError("negative volume")):
+            obs, reward, done, info = fresh_env.step()
+        assert done is True
+        assert fresh_env.done is True
+
+    def test_done_env_returns_without_advancing(self, fresh_env):
+        """After done=True, further step() calls return without advancing time."""
+        with patch("orchestrator.env.step_simulation", side_effect=RuntimeError("fail")):
+            fresh_env.step()
+        obs_before = fresh_env.get_observation()
+        obs_after, _, _, _ = fresh_env.step()
+        assert obs_before.step == obs_after.step
+
+
+class TestActionBoundsValidation:
+    """Action fields outside valid ranges raise ValueError."""
+
+    def test_fs_too_large(self, fresh_env):
+        with pytest.raises(ValueError, match="fs_feed_rate"):
+            fresh_env.step(Action(mode="setpoint", fs_feed_rate=9999.0))
+
+    def test_temperature_below_min(self, fresh_env):
+        with pytest.raises(ValueError, match="t_setpoint"):
+            fresh_env.step(Action(mode="setpoint", t_setpoint=200.0))
+
+    def test_temperature_above_max(self, fresh_env):
+        with pytest.raises(ValueError, match="t_setpoint"):
+            fresh_env.step(Action(mode="setpoint", t_setpoint=400.0))
+
+    def test_ph_out_of_range(self, fresh_env):
+        with pytest.raises(ValueError, match="ph_setpoint"):
+            fresh_env.step(Action(mode="setpoint", ph_setpoint=15.0))
+
+    def test_pressure_below_min(self, fresh_env):
+        with pytest.raises(ValueError, match="pressure"):
+            fresh_env.step(Action(mode="setpoint", pressure=0.1))
+
+    def test_harvest_positive_raises(self, fresh_env):
+        """fremoved must be non-positive (internal convention: negative = outflow)."""
+        with pytest.raises(ValueError, match="fremoved"):
+            fresh_env.step(Action(mode="setpoint", fremoved=1000.0))
+
+    def test_valid_action_does_not_raise(self, fresh_env):
+        """Confirm in-range values pass without error."""
+        obs, _, _, _ = fresh_env.step(Action(mode="setpoint", fs_feed_rate=80.0, t_setpoint=298.0))
+        assert obs.step == 2
+
+    def test_none_fields_are_skipped(self, fresh_env):
+        """None fields are not validated (they use recipe defaults)."""
+        obs, _, _, _ = fresh_env.step(Action(mode="setpoint", fs_feed_rate=None))
+        assert obs.step == 2
+
+
+class TestAdversarialState:
+    """Adversarial but valid actions should not crash the environment."""
+
+    def test_aggressive_harvest_stress(self, fresh_env):
+        action = Action(mode="setpoint", fremoved=-5000.0, fs_feed_rate=0.0, n_steps=20)
+        obs, _, done, _ = fresh_env.step(action)
+
+        # The env may terminate early if dynamics become unstable, but it should
+        # not crash and must return a valid observation payload.
+        assert isinstance(obs.step, int)
+        assert obs.step >= 2
+        assert done in (True, False)
+        assert obs.volume >= 0.0
+
+
+class TestMuXDeclineProtection:
+    """T4: muX decline protection prevents mux_max from being permanently 0."""
+
+    def test_long_run_no_nan(self):
+        """Running 300 steps without NaN verifies muX decline protection is active."""
+        import jax.numpy as jnp
+        from indpensim.api import simulate_batch
+
+        result = simulate_batch(batch_length=60.0, seed=42)
+        assert not bool(jnp.isnan(result.data.P.y).any()), "NaN in penicillin (muX decline protection may be broken)"
+        assert not bool(jnp.isnan(result.data.X.y).any()), "NaN in biomass"
+
+    def test_constants_consistency(self):
+        """MUX threshold constants must be self-consistent."""
+        from indpensim.constants import (
+            MUX_HISTORY_LENGTH,
+            MUX_REDUCTION_STEP_THRESHOLD,
+            MUX_DECLINING_COUNT_THRESHOLD,
+        )
+        assert MUX_DECLINING_COUNT_THRESHOLD < MUX_HISTORY_LENGTH, \
+            "Need at least one non-declining entry in the window"
+        assert MUX_REDUCTION_STEP_THRESHOLD < MUX_HISTORY_LENGTH, \
+            "Protection must activate before history is fully populated"
+
+
+class TestPenicillinRewardEdgeCases:
+    """T5: penicillin_yield_reward edge cases."""
+
+    def test_decreasing_penicillin_gives_negative_reward(self):
+        from orchestrator.rewards import penicillin_yield_reward
+        from orchestrator.schemas import Observation
+
+        def _make_obs(p):
+            return Observation(
+                step=1, time_hours=1.0, done=False,
+                penicillin=p, biomass=1.0, substrate=1.0,
+                dissolved_oxygen=5.0, ph=6.5, temperature=297.0,
+                volume=100.0, viscosity=4.0, co2_offgas=0.5, o2_offgas=0.2,
+                paa=100.0, nh3=50.0, mu_x=0.1, mu_p=0.04,
+                a0=0.3, a1=0.4, a3=0.2, a4=0.1,
+            )
+
+        obs_high = _make_obs(0.05)
+        obs_low = _make_obs(0.03)
+        reward = penicillin_yield_reward(obs_low, prev_obs=obs_high)
+        assert reward.total < 0.0, "Decreasing penicillin should give negative reward"
+        assert reward.components["delta_P"] < 0.0
+
+    def test_zero_delta_gives_zero_reward(self):
+        from orchestrator.rewards import penicillin_yield_reward
+        from orchestrator.schemas import Observation
+
+        def _make_obs(p):
+            return Observation(
+                step=1, time_hours=1.0, done=False,
+                penicillin=p, biomass=1.0, substrate=1.0,
+                dissolved_oxygen=5.0, ph=6.5, temperature=297.0,
+                volume=100.0, viscosity=4.0, co2_offgas=0.5, o2_offgas=0.2,
+                paa=100.0, nh3=50.0, mu_x=0.1, mu_p=0.04,
+                a0=0.3, a1=0.4, a3=0.2, a4=0.1,
+            )
+
+        obs = _make_obs(0.05)
+        reward = penicillin_yield_reward(obs, prev_obs=obs)
+        assert reward.total == 0.0
+        assert reward.components["delta_P"] == 0.0

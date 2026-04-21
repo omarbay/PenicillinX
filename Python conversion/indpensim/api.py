@@ -43,11 +43,14 @@ from indpensim.disturbances.generator import (
     create_zero_disturbances,
 )
 from indpensim.core.solver import solve_step
+from indpensim.core.chemistry import pH_H_to_pH
 from indpensim.control.pid import pid_controller
 from indpensim.control.sbc import get_sbc_inputs
 from indpensim.control.faults import (
+    FaultApplicationResult,
     apply_faults,
     apply_custom_faults,
+    apply_all_faults,
     CustomFault,
     inject_custom_fault,
     clear_custom_fault,
@@ -62,15 +65,22 @@ from indpensim.constants import (
     TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD,
     TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD,
     FLOW_MIN, O2_INLET_FRACTION,
+    MUX_HISTORY_LENGTH,
+    MUX_REDUCTION_STEP_THRESHOLD,
+    MUX_DECLINING_COUNT_THRESHOLD,
+    OFFLINE_SAMPLE_INTERVAL,
+    OFFLINE_SAMPLE_DELAY,
+    ODE_RTOL,
+    ODE_ATOL,
 )
 import numpy as np
 from indpensim.simulation import (
     indpensim,
     compute_batch_statistics,
-    _prepare_scan_inputs,
-    _run_scan,
-    _run_scan_batched,
-    _assemble_batch_data,
+    prepare_scan_inputs,
+    run_scan,
+    run_scan_batched,
+    assemble_batch_data,
 )
 
 
@@ -104,6 +114,26 @@ class SimulationConfig:
     inhib_mode: Literal[0, 1, 2] = 2
     T_setpoint: float = 298.0
     pH_setpoint: float = 6.5
+    ode_rtol: float = ODE_RTOL
+    ode_atol: float = ODE_ATOL
+
+
+# Maps control_strategy name → (SBC flag, PRBS flag)
+_CONTROL_STRATEGIES: dict[str, tuple[int, int]] = {
+    "recipe":   (0, 0),  # Sequential Batch Control (recipe-driven autopilot)
+    "operator": (1, 1),  # Operator mode with PRBS perturbations
+}
+
+
+def _resolve_control_strategy(name: str) -> tuple[int, int]:
+    """Return (SBC, PRBS) flags for the named control strategy."""
+    try:
+        return _CONTROL_STRATEGIES[name]
+    except KeyError:
+        raise ValueError(
+            f"Unsupported control_strategy '{name}'. "
+            f"Expected one of {list(_CONTROL_STRATEGIES)}."
+        )
 
 
 @dataclass
@@ -188,6 +218,47 @@ class BatchResult:
         print(f"Total penicillin yield: {self.stats.penicillin_yield_total/1000:.1f} kg")
 
 
+# Operational calendar: standard 336 days/year (accounts for planned maintenance)
+# Matches MATLAB Generate_Production_Batch_data_V5.m assumption.
+_OPERATIONAL_DAYS_PER_YEAR: float = 336.0
+
+
+@dataclass
+class CampaignSummary:
+    """Campaign-level summary across all batches.
+
+    Mirrors the MATLAB ``Summmary_of_campaign`` matrix from
+    ``Generate_Production_Batch_data_V5.m``.
+
+    Attributes:
+        batches: Individual BatchResult for every completed batch.
+        penicillin_harvested_during: Penicillin harvested mid-batch [g] per batch.
+        penicillin_harvested_end: Penicillin remaining at end of batch [g] per batch.
+        penicillin_yield_total: Total penicillin yield [g] per batch.
+        batch_time_days: Batch length in days per batch.
+        n_batches_completed: Total number of batches run.
+        campaign_duration_hours: Total clock time including turnaround [h].
+    """
+
+    batches: list[BatchResult]
+    penicillin_harvested_during: list[float]
+    penicillin_harvested_end: list[float]
+    penicillin_yield_total: list[float]
+    batch_time_days: list[float]
+    n_batches_completed: int
+    campaign_duration_hours: float
+
+    def to_dataframe(self) -> pd.DataFrame:
+        """Return the campaign summary matrix as a pandas DataFrame."""
+        return pd.DataFrame({
+            "batch": range(1, self.n_batches_completed + 1),
+            "penicillin_harvested_during_g": self.penicillin_harvested_during,
+            "penicillin_harvested_end_g": self.penicillin_harvested_end,
+            "penicillin_yield_total_g": self.penicillin_yield_total,
+            "batch_time_days": self.batch_time_days,
+        })
+
+
 def simulate_batch(
     batch_number: int = 1,
     batch_length: float = 230.0,
@@ -202,6 +273,8 @@ def simulate_batch(
     T_setpoint: float = 298.0,
     pH_setpoint: float = 6.5,
     inhib_mode: int = 2,
+    ode_rtol: float = ODE_RTOL,
+    ode_atol: float = ODE_ATOL,
 ) -> BatchResult:
     """Run a complete batch simulation.
     
@@ -247,7 +320,11 @@ def simulate_batch(
         T_setpoint=T_setpoint,
         pH_setpoint=pH_setpoint,
         inhib_mode=inhib_mode,
+        ode_rtol=ode_rtol,
+        ode_atol=ode_atol,
     )
+
+    sbc_flag, prbs_flag = _resolve_control_strategy(control_strategy)
     
     # Create initial conditions
     if custom_initial_conditions is not None:
@@ -267,8 +344,8 @@ def simulate_batch(
     
     # Create control flags
     ctrl_flags = ControlFlags(
-        SBC=0 if control_strategy == "recipe" else 1,
-        PRBS=1 if control_strategy == "operator" else 0,
+        SBC=sbc_flag,
+        PRBS=prbs_flag,
         Fixed_Batch_length=0,
         IC=0,
         Inhib=config.inhib_mode,
@@ -278,8 +355,8 @@ def simulate_batch(
         Raman_spec=1 if raman_enabled else 0,
         T_sp=T_setpoint,
         pH_sp=pH_setpoint,
-        Off_line_m=12,
-        Off_line_delay=4,
+        Off_line_m=OFFLINE_SAMPLE_INTERVAL,
+        Off_line_delay=OFFLINE_SAMPLE_DELAY,
         Batch_Num=batch_number,
     )
     
@@ -309,6 +386,8 @@ def simulate_batch(
         solver="dopri5",
         raman_key=raman_key,
         raman_enabled=bool(raman_enabled),
+        ode_rtol=config.ode_rtol,
+        ode_atol=config.ode_atol,
     )
 
     # Compute statistics
@@ -362,6 +441,8 @@ def simulate_multiple_batches(
     pH_setpoint: float = 6.5,
     inhib_mode: int = 2,
     solver: str = "dopri5",
+    ode_rtol: float = ODE_RTOL,
+    ode_atol: float = ODE_ATOL,
 ) -> list[BatchResult]:
     """Run multiple batch simulations in parallel using jax.vmap.
 
@@ -387,9 +468,11 @@ def simulate_multiple_batches(
     import time
 
     # Shared control flags (same for all batches)
+    sbc_flag, prbs_flag = _resolve_control_strategy(control_strategy)
+
     ctrl_flags = ControlFlags(
-        SBC=0 if control_strategy == "recipe" else 1,
-        PRBS=1 if control_strategy == "operator" else 0,
+        SBC=sbc_flag,
+        PRBS=prbs_flag,
         Fixed_Batch_length=0,
         IC=0,
         Inhib=inhib_mode,
@@ -399,8 +482,8 @@ def simulate_multiple_batches(
         Raman_spec=0,
         T_sp=T_setpoint,
         pH_sp=pH_setpoint,
-        Off_line_m=12,
-        Off_line_delay=4,
+        Off_line_m=OFFLINE_SAMPLE_INTERVAL,
+        Off_line_delay=OFFLINE_SAMPLE_DELAY,
         Batch_Num=1,  # placeholder, overridden per result
     )
 
@@ -429,7 +512,7 @@ def simulate_multiple_batches(
         else:
             dist = create_zero_disturbances(batch_length, sampling_time)
 
-        carry, xs, t_ends, _, h_ode = _prepare_scan_inputs(
+        carry, xs, t_ends, _, h_ode = prepare_scan_inputs(
             x0, sampling_time, batch_length, params, ctrl_flags, dist,
         )
 
@@ -448,6 +531,8 @@ def simulate_multiple_batches(
             T_setpoint=T_setpoint,
             pH_setpoint=pH_setpoint,
             inhib_mode=inhib_mode,
+            ode_rtol=ode_rtol,
+            ode_atol=ode_atol,
         ))
 
     # ---- Stack along batch dimension (axis 0) ----
@@ -470,7 +555,7 @@ def simulate_multiple_batches(
     # ---- Run vmapped scan ----
     logger.info("Running %d batches with vmap...", n_batches)
     t0 = time.perf_counter()
-    _, outputs_batched = _run_scan_batched(
+    _, outputs_batched = run_scan_batched(
         carry_batched, xs_batched, params_batched,
         jnp.array(sampling_time), jnp.array(h_ode),
         jnp.array(pH_setpoint), jnp.array(T_setpoint),
@@ -478,6 +563,7 @@ def simulate_multiple_batches(
         inhib_flag=ctrl_flags.Inhib, dist_flag=ctrl_flags.Dis,
         vis_flag=ctrl_flags.Vis, solver_type=solver,
         raman_enabled=False,
+        ode_rtol=jnp.array(ode_rtol), ode_atol=jnp.array(ode_atol),
     )
     # Block until computation finishes (JAX is async).
     # outputs_batched is a 3-tuple (state_ctrl, raman_spec, paa_pred);
@@ -492,7 +578,7 @@ def simulate_multiple_batches(
         # outputs_batched is (state_ctrl[B,N,46], raman[B,N,2200], paa[B,N]).
         # Slice each element to get this batch's (state_ctrl, raman, paa).
         outputs_i = tuple(o[i] for o in outputs_batched)
-        batch_data = _assemble_batch_data(
+        batch_data = assemble_batch_data(
             outputs_i, t_ends, N, sampling_time, ctrl_flags,
         )
         stats = compute_batch_statistics(batch_data, sampling_time)
@@ -525,6 +611,165 @@ def simulate_multiple_batches_sequential(
         )
         results.append(result)
     return results
+
+
+def simulate_campaign(
+    duration_years: Optional[float] = None,
+    batch_configs: Optional[list[SimulationConfig]] = None,
+    batch_length: float = 230.0,
+    turnaround_h: float = 3.0,
+    base_seed: int = 42,
+    **kwargs,
+) -> CampaignSummary:
+    """Run a production campaign.
+
+    **Mode 1 — fill a time window** (provide ``duration_years``):
+    Schedules as many batches as fit into the campaign using a 336-day
+    operational calendar: ``n = floor(duration_years * 336 * 24 /
+    (batch_length + turnaround_h))``. All batches share the same
+    configuration with batch-to-batch seed variation. Extra keyword
+    arguments are forwarded to :func:`simulate_multiple_batches`.
+
+    **Mode 2 — explicit batch configs** (provide ``batch_configs``):
+    Runs each :class:`SimulationConfig` in order, one at a time. Each
+    batch can have a different fault type, control strategy, faults, etc.
+
+    Args:
+        duration_years: Campaign duration in years (Mode 1).
+        batch_configs: Per-batch configurations (Mode 2).
+        batch_length: Batch duration in hours for scheduling in Mode 1 (default 230).
+        turnaround_h: Bioreactor turnaround time between batches in hours (default 3).
+        base_seed: Starting seed for Mode 1 batch-to-batch variation (default 42).
+        **kwargs: Additional arguments forwarded to simulate_multiple_batches() in Mode 1.
+
+    Returns:
+        :class:`CampaignSummary` with per-batch statistics and campaign totals.
+
+    Raises:
+        ValueError: If neither or both of ``duration_years`` / ``batch_configs`` are given.
+        ValueError: If ``duration_years`` is too short to fit even one batch.
+    """
+    if duration_years is None and batch_configs is None:
+        raise ValueError(
+            "Provide either duration_years (Mode 1) or batch_configs (Mode 2)."
+        )
+    if duration_years is not None and batch_configs is not None:
+        raise ValueError("Provide duration_years OR batch_configs, not both.")
+
+    if duration_years is not None:
+        # Mode 1: fill time window
+        cycle_h = batch_length + turnaround_h
+        n_batches = int(math.floor(
+            duration_years * _OPERATIONAL_DAYS_PER_YEAR * 24.0 / cycle_h
+        ))
+        if n_batches < 1:
+            raise ValueError(
+                f"Campaign duration {duration_years} year(s) yields 0 batches "
+                f"(cycle time {cycle_h:.1f}h exceeds the available {duration_years * _OPERATIONAL_DAYS_PER_YEAR * 24:.0f}h)."
+            )
+        results = simulate_multiple_batches(
+            n_batches=n_batches,
+            base_seed=base_seed,
+            batch_length=batch_length,
+            **kwargs,
+        )
+        campaign_duration_hours = n_batches * cycle_h
+    else:
+        # Mode 2: explicit per-batch configs
+        results = []
+        for i, cfg in enumerate(batch_configs):
+            result = simulate_batch(
+                batch_number=cfg.batch_number,
+                seed=cfg.seed if cfg.seed is not None else base_seed + i,
+                batch_length=cfg.batch_length,
+                sampling_time=cfg.sampling_time,
+                control_strategy=cfg.control_strategy,
+                faults=cfg.faults,
+                disturbances_enabled=cfg.disturbances_enabled,
+                T_setpoint=cfg.T_setpoint,
+                pH_setpoint=cfg.pH_setpoint,
+                inhib_mode=cfg.inhib_mode,
+                ode_rtol=cfg.ode_rtol,
+                ode_atol=cfg.ode_atol,
+            )
+            results.append(result)
+        campaign_duration_hours = sum(
+            r.stats.batch_length + turnaround_h for r in results
+        )
+
+    return CampaignSummary(
+        batches=results,
+        penicillin_harvested_during=[
+            r.stats.penicillin_harvested_during_batch for r in results
+        ],
+        penicillin_harvested_end=[
+            r.stats.penicillin_harvested_end_of_batch for r in results
+        ],
+        penicillin_yield_total=[r.stats.penicillin_yield_total for r in results],
+        batch_time_days=[r.stats.batch_length / 24.0 for r in results],
+        n_batches_completed=len(results),
+        campaign_duration_hours=campaign_duration_hours,
+    )
+
+
+def export_campaign_csv(summary: CampaignSummary, path: str) -> None:
+    """Export the campaign summary matrix to a CSV file.
+
+    Columns: batch, penicillin_harvested_during_g, penicillin_harvested_end_g,
+    penicillin_yield_total_g, batch_time_days.
+
+    Args:
+        summary: CampaignSummary from :func:`simulate_campaign`.
+        path: Output file path.
+    """
+    summary.to_dataframe().to_csv(path, index=False)
+    logger.info("Campaign summary written to %s", path)
+
+
+def plot_campaign(summary: CampaignSummary, save_path: Optional[str] = None):
+    """Plot campaign overview: penicillin overlay and per-batch yield bar chart.
+
+    Args:
+        summary: CampaignSummary from :func:`simulate_campaign`.
+        save_path: If provided, save to this path instead of displaying.
+
+    Returns:
+        matplotlib Figure.
+    """
+    import matplotlib.pyplot as plt
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+
+    # Left panel: overlay penicillin [g/L] across all batches
+    for i, result in enumerate(summary.batches):
+        label = f"Batch {i + 1}" if summary.n_batches_completed <= 10 else None
+        ax1.plot(result.data.P.t, result.data.P.y, alpha=0.6, label=label)
+    ax1.set_xlabel("Time [h]")
+    ax1.set_ylabel("Penicillin [g/L]")
+    ax1.set_title("Penicillin concentration — all batches")
+    if summary.n_batches_completed <= 10:
+        ax1.legend(fontsize=8)
+
+    # Right panel: total yield per batch [kg]
+    batch_nums = range(1, summary.n_batches_completed + 1)
+    yields_kg = [y / 1000.0 for y in summary.penicillin_yield_total]
+    ax2.bar(batch_nums, yields_kg)
+    ax2.set_xlabel("Batch number")
+    ax2.set_ylabel("Total penicillin yield [kg]")
+    ax2.set_title("Per-batch yield")
+
+    fig.suptitle(
+        f"Campaign: {summary.n_batches_completed} batches, "
+        f"{summary.campaign_duration_hours:.0f} h total",
+        fontsize=12,
+    )
+    fig.tight_layout()
+
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+        logger.info("Campaign plot saved to %s", save_path)
+
+    return fig
 
 
 # ============================================================
@@ -623,7 +868,11 @@ def create_stepper(
         inhib_mode=config.inhib_mode,
         T_setpoint=config.T_setpoint,
         pH_setpoint=config.pH_setpoint,
+        ode_rtol=config.ode_rtol,
+        ode_atol=config.ode_atol,
     )
+
+    sbc_flag, prbs_flag = _resolve_control_strategy(config.control_strategy)
 
     # Initial conditions (same as simulate_batch lines 221-226)
     key, subkey = jr.split(key)
@@ -635,8 +884,8 @@ def create_stepper(
 
     # Control flags (same as simulate_batch lines 238-253)
     ctrl_flags = ControlFlags(
-        SBC=0 if config.control_strategy == "recipe" else 1,
-        PRBS=1 if config.control_strategy == "operator" else 0,
+        SBC=sbc_flag,
+        PRBS=prbs_flag,
         Fixed_Batch_length=0,
         IC=0,
         Inhib=config.inhib_mode,
@@ -646,8 +895,8 @@ def create_stepper(
         Raman_spec=1 if config.raman_enabled else 0,
         T_sp=config.T_setpoint,
         pH_sp=config.pH_setpoint,
-        Off_line_m=12,
-        Off_line_delay=4,
+        Off_line_m=OFFLINE_SAMPLE_INTERVAL,
+        Off_line_delay=OFFLINE_SAMPLE_DELAY,
         Batch_Num=config.batch_number,
     )
 
@@ -691,7 +940,7 @@ def create_stepper(
         Fh_prev=1e-4,
         Fb_prev=0.0,
         Fa_prev=0.0,
-        muX_hist=np.zeros(66),
+        muX_hist=np.zeros(MUX_HISTORY_LENGTH),
         last_inputs=None,
         history=[],
         done=False,
@@ -701,6 +950,85 @@ def create_stepper(
     stepper.history.append(_stepper_obs_dict(stepper))
 
     return stepper
+
+
+def _prepare_ph_history(pH_H_hist: List[float], k: int):
+    """Convert H+ concentration history to pH values with k-based initialisation."""
+    ph_0 = float(pH_H_to_pH(pH_H_hist[0]))
+    ph_1 = float(pH_H_to_pH(pH_H_hist[1]))
+    ph_2 = float(pH_H_to_pH(pH_H_hist[2]))
+    ph = ph_0
+    ph1 = ph_0 if k <= 2 else ph_1
+    ph2 = ph_0 if k <= 2 else (ph_1 if k <= 3 else ph_2)
+    return ph, ph1, ph2
+
+
+def _prepare_T_history(T_hist: List[float], k: int):
+    """Return T history triplet with k-based initialisation."""
+    temp = T_hist[0]
+    temp1 = T_hist[0] if k <= 2 else T_hist[1]
+    temp2 = T_hist[0] if k <= 2 else (T_hist[1] if k <= 3 else T_hist[2])
+    return temp, temp1, temp2
+
+
+def run_all_pid_controllers(
+    stepper: "StepperState",
+    k: int,
+    h: float,
+    pH_sp: float,
+    T_sp: float,
+):
+    """Run all four PID controllers (pH-base, pH-acid, T-cool, T-heat).
+
+    Returns (Fb, Fa, Fc, Fh).
+    """
+    ph, ph1, ph2 = _prepare_ph_history(stepper.pH_H_hist, k)
+    ph_err = pH_sp - ph
+    ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
+
+    Fb_base = float(pid_controller(
+        jnp.array(stepper.Fb_prev), jnp.array(ph_err), jnp.array(ph_err1),
+        jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
+        0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h,
+    ))
+    Fa_acid = float(pid_controller(
+        jnp.array(stepper.Fa_prev), jnp.array(ph_err), jnp.array(ph_err1),
+        jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
+        0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h,
+    ))
+
+    need_base = ph_err >= -PH_DEADBAND
+    need_acid = ph_err <= -PH_DEADBAND
+    if need_base:
+        Fb, Fa = Fb_base, 0.0
+    elif need_acid:
+        Fb, Fa = stepper.Fb_prev * 0.5, Fa_acid
+    else:
+        Fb, Fa = 0.0, 0.0
+
+    temp, temp1, temp2 = _prepare_T_history(stepper.T_hist, k)
+    temp_err = T_sp - temp
+    temp_err1 = temp_err if k <= 2 else (T_sp - temp1)
+
+    Fc_cool = float(pid_controller(
+        jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
+        jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
+        0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h,
+    ))
+    # MATLAB bug: heating PID uses Fc_prev, not Fh_prev
+    Fh_heat = float(pid_controller(
+        jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
+        jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
+        0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h,
+    ))
+
+    need_cool = temp_err <= TEMP_DEADBAND
+    Fc = Fc_cool if need_cool else stepper.Fc_prev * 0.3
+    Fh = stepper.Fh_prev * 0.1 if need_cool else Fh_heat
+    Fc = max(Fc, FLOW_MIN)
+    Fh = max(Fh, FLOW_MIN)
+
+    return Fb, Fa, Fc, Fh
 
 
 def step_simulation(
@@ -774,7 +1102,6 @@ def step_simulation(
         Fpaa = sbc["Fpaa"]
 
         if use_pid:
-            # pH PID (replicates _scan_core lines 173-199)
             # Priority: explicit param > recipe_overrides > config default
             pH_sp = pH_setpoint if pH_setpoint is not None else (
                 stepper.recipe_overrides.get("pH_setpoint", ctrl_flags.pH_sp)
@@ -784,67 +1111,7 @@ def step_simulation(
                 stepper.recipe_overrides.get("T_setpoint", ctrl_flags.T_sp)
                 if stepper.recipe_overrides else ctrl_flags.T_sp
             )
-
-            ph_0 = -math.log10(max(stepper.pH_H_hist[0], 1e-14))
-            ph_1 = -math.log10(max(stepper.pH_H_hist[1], 1e-14))
-            ph_2 = -math.log10(max(stepper.pH_H_hist[2], 1e-14))
-
-            ph = ph_0
-            ph1 = ph_0 if k <= 2 else ph_1
-            ph2 = ph_0 if k <= 2 else (ph_1 if k <= 3 else ph_2)
-            ph_err = pH_sp - ph
-            ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
-
-            Fb_base = float(pid_controller(
-                jnp.array(stepper.Fb_prev), jnp.array(ph_err), jnp.array(ph_err1),
-                jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
-                0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h,
-            ))
-            Fa_acid = float(pid_controller(
-                jnp.array(stepper.Fa_prev), jnp.array(ph_err), jnp.array(ph_err1),
-                jnp.array(ph), jnp.array(ph1), jnp.array(ph2),
-                0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h,
-            ))
-
-            need_base = ph_err >= -PH_DEADBAND
-            need_acid = ph_err <= -PH_DEADBAND
-
-            if need_base:
-                Fb = Fb_base
-                Fa = 0.0
-            elif need_acid:
-                Fb = stepper.Fb_prev * 0.5
-                Fa = Fa_acid
-            else:
-                Fb = 0.0
-                Fa = 0.0
-
-            # Temperature PID (replicates _scan_core lines 201-223)
-            temp = stepper.T_hist[0]
-            temp1 = stepper.T_hist[0] if k <= 2 else stepper.T_hist[1]
-            temp2 = stepper.T_hist[0] if k <= 2 else (
-                stepper.T_hist[1] if k <= 3 else stepper.T_hist[2]
-            )
-            temp_err = T_sp - temp
-            temp_err1 = temp_err if k <= 2 else (T_sp - temp1)
-
-            Fc_cool = float(pid_controller(
-                jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
-                jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
-                0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h,
-            ))
-            # MATLAB bug: heating PID uses Fc_prev, not Fh_prev
-            Fh_heat = float(pid_controller(
-                jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
-                jnp.array(temp), jnp.array(temp1), jnp.array(temp2),
-                0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h,
-            ))
-
-            need_cool = temp_err <= TEMP_DEADBAND
-            Fc = Fc_cool if need_cool else stepper.Fc_prev * 0.3
-            Fh = stepper.Fh_prev * 0.1 if need_cool else Fh_heat
-            Fc = max(Fc, FLOW_MIN)
-            Fh = max(Fh, FLOW_MIN)
+            Fb, Fa, Fc, Fh = run_all_pid_controllers(stepper, k, h, pH_sp, T_sp)
         else:
             Fb = 0.0
             Fa = 0.0
@@ -852,7 +1119,7 @@ def step_simulation(
             Fh = FLOW_MIN
 
         # MATLAB faults (replicates _scan_core lines 225-231)
-        Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred = apply_faults(
+        Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred, _ = apply_faults(
             k, ctrl_flags.Faults, Fg, pressure, Fs, Fb, Fc
         )
 
@@ -900,13 +1167,13 @@ def step_simulation(
         Fb = float(final_inputs.Fb)
         Fa = float(final_inputs.Fa)
 
-    # mu_X decline protection (replicates _scan_core lines 233-237)
+    # mu_X decline protection (replicates _scan_core logic)
     muX_hist = stepper.muX_hist.copy()
     mux_max = float(params.mux_max)
-    if k > 65:
+    if k > MUX_REDUCTION_STEP_THRESHOLD:
         diffs = np.diff(muX_hist)
         n_declining = int(np.sum(diffs < 0))
-        if n_declining >= 63:
+        if n_declining >= MUX_DECLINING_COUNT_THRESHOLD:
             mux_max = float(muX_hist[-2]) * 5.0
 
     # Reset mu_P_calc / mu_X_calc to 0 (replicates _scan_core lines 239-241)
@@ -916,7 +1183,7 @@ def step_simulation(
     # Override mux_max in params
     params_step = eqx.tree_at(lambda p: p.mux_max, params, mux_max)
 
-    # ODE step (JIT-compiled)
+    # ODE step (JIT-compiled).
     new_state = _solve_step_jitted(
         state=state,
         params=params_step,
@@ -929,6 +1196,8 @@ def step_simulation(
         viscosity_flag=ctrl_flags.Vis,
         disturbances=dist_tuple,
         solver_type="dopri5",
+        ode_rtol=stepper.config.ode_rtol,
+        ode_atol=stepper.config.ode_atol,
     )
 
     # Update PID history

@@ -1,12 +1,4 @@
-"""
-Test that the temperature operator precedence bug is fixed.
-
-This test verifies that the temperature equation denominator is calculated
-correctly after fixing the operator precedence bug that caused a 400,000x error.
-
-Historical context: The bug was in lines 563-566 of indpensim/core/ode.py where
-the denominator calculation had wrong operator precedence.
-"""
+"""Test that the temperature denominator uses correct operator precedence."""
 
 import pytest
 

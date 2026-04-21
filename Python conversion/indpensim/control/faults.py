@@ -1,22 +1,18 @@
 """Fault injection for IndPenSim simulation.
 
-Two fault systems coexist:
+Two fault systems coexist and share the ``Fault`` abstract base class:
 
 1. **MATLAB faults** (types 0-8): Deterministic, hardcoded time windows and
-   values ported from MATLAB fctrl_indpensim.m (lines 322-398). These are
-   immutable — set once at batch start via ``SimulationConfig(faults=N)``.
-   They exist for oracle parity and reproducible benchmarks.
+   values ported from MATLAB fctrl_indpensim.m (lines 322-398). Represented
+   by ``MatlabWindowFault`` and ``MatlabSensorFault``. These are immutable —
+   set once at batch start via ``SimulationConfig(faults=N)``.
 
-2. **Custom faults**: Runtime-injectable faults that can be added, cleared,
-   or modified at any step during a stepper-based simulation. Custom faults
-   are applied *after* MATLAB faults, so they can override or layer on top.
-   They do NOT affect the JIT-compiled scan path (``simulate_batch``).
+2. **Custom faults** (``CustomFault``): Runtime-injectable faults that can be
+   added, cleared, or modified at any step during a stepper-based simulation.
+   Applied *after* MATLAB faults, so they can override or layer on top.
 
-Custom faults support:
-    - Actuator stuck faults (Fg, Fs, Fb, Fc, pressure)
-    - Sensor drift faults (T_error, pH_error) with linear ramp
-    - Configurable severity, activation time, and duration
-    - Multiple simultaneous faults
+Both types implement the ``Fault`` ABC and can be handled polymorphically.
+Custom faults do NOT affect the JIT-compiled scan path (``simulate_batch``).
 
 MATLAB fault types:
     0: No faults
@@ -32,9 +28,74 @@ MATLAB fault types:
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
+from indpensim.constants import (
+    FAULT_RAMP_START_STEP,
+    FAULT_RAMP_END_STEP,
+    FAULT_RAMP_SPAN,
+    FAULT_T_DRIFT_MAX,
+    FAULT_PH_DRIFT_MAX,
+)
+
+
+# ---------------------------------------------------------------------------
+# Fault application result
+# ---------------------------------------------------------------------------
+
+class FaultApplicationResult(NamedTuple):
+    """Unified return type for all fault-application functions.
+
+    Fields are ordered to be backward-compatible with the previous 9-tuple
+    return of ``apply_custom_faults``.  ``apply_faults`` now also returns
+    this type with ``overridden={}``; callers that only care about the first
+    8 fields can continue to unpack positionally.
+    """
+
+    fg: float
+    pressure: float
+    fs: float
+    fb: float
+    fc: float
+    t_error: float
+    ph_error: float
+    any_active: bool
+    overridden: Dict[str, float]
+
+
+# ---------------------------------------------------------------------------
+# Abstract base class
+# ---------------------------------------------------------------------------
+
+class Fault(ABC):
+    """Abstract base for all fault implementations.
+
+    Both MATLAB (deterministic) and custom (runtime-injectable) faults
+    implement this interface so that callers can handle them polymorphically.
+    """
+
+    @abstractmethod
+    def is_active(self, k: int) -> bool:
+        """Return True if this fault is active at step k."""
+
+    @abstractmethod
+    def get_value(self, k: int) -> float:
+        """Return the fault magnitude at step k.
+
+        For actuator faults returns the override value; for sensor faults
+        returns the additive error.  Returns 0.0 when not active.
+        """
+
+    @abstractmethod
+    def description(self) -> str:
+        """Human-readable one-line description of this fault."""
+
+
+# ---------------------------------------------------------------------------
+# MATLAB fault windows
+# ---------------------------------------------------------------------------
 
 # Fault windows: fault_type -> {variable_name: [(k_start, k_end, value), ...]}
 _FAULT_WINDOWS: dict = {
@@ -46,21 +107,103 @@ _FAULT_WINDOWS: dict = {
 }
 
 
+class MatlabWindowFault(Fault):
+    """A single MATLAB actuator fault window entry.
+
+    Represents one ``(k_start, k_end, value)`` window for a named variable.
+    """
+
+    def __init__(
+        self,
+        fault_type_id: int,
+        variable: str,
+        k_start: int,
+        k_end: int,
+        value: float,
+    ) -> None:
+        self._fault_type_id = fault_type_id
+        self._variable = variable
+        self._k_start = k_start
+        self._k_end = k_end
+        self._value = value
+
+    @property
+    def variable(self) -> str:
+        return self._variable
+
+    def is_active(self, k: int) -> bool:
+        return self._k_start <= k <= self._k_end
+
+    def get_value(self, k: int) -> float:
+        return self._value if self.is_active(k) else 0.0
+
+    def description(self) -> str:
+        return (
+            f"MATLAB fault type {self._fault_type_id}: {self._variable} stuck at "
+            f"{self._value} (steps {self._k_start}–{self._k_end})"
+        )
+
+
+class MatlabSensorFault(Fault):
+    """MATLAB sensor drift fault (types 7 and 8).
+
+    Ramps linearly from 0 at FAULT_RAMP_START_STEP to max_drift at
+    FAULT_RAMP_END_STEP, then holds.
+    """
+
+    def __init__(self, fault_type_id: int, variable: str, max_drift: float) -> None:
+        self._fault_type_id = fault_type_id
+        self._variable = variable
+        self._max_drift = max_drift
+
+    @property
+    def variable(self) -> str:
+        return self._variable
+
+    def is_active(self, k: int) -> bool:
+        return k > FAULT_RAMP_START_STEP
+
+    def get_value(self, k: int) -> float:
+        if k <= FAULT_RAMP_START_STEP:
+            return 0.0
+        elif k <= FAULT_RAMP_END_STEP:
+            return self._max_drift * (k - FAULT_RAMP_START_STEP) / FAULT_RAMP_SPAN
+        else:
+            return self._max_drift
+
+    def description(self) -> str:
+        return (
+            f"MATLAB fault type {self._fault_type_id}: {self._variable} drift "
+            f"0→{self._max_drift} over steps {FAULT_RAMP_START_STEP}–{FAULT_RAMP_END_STEP}"
+        )
+
+
+# Pre-built MatlabSensorFault instances for types 7 and 8.
+_MATLAB_SENSOR_FAULT_7 = MatlabSensorFault(7, "T_error", FAULT_T_DRIFT_MAX)
+_MATLAB_SENSOR_FAULT_8 = MatlabSensorFault(8, "pH_error", FAULT_PH_DRIFT_MAX)
+
+
+# ---------------------------------------------------------------------------
+# Allowed fault variables for tool-layer validation
+# ---------------------------------------------------------------------------
+
+# Complete set of variable names that any fault (MATLAB or custom) can target.
+# Used by the orchestrator tools layer to reject typos before they silently noop.
+ALLOWED_FAULT_VARIABLES: frozenset = frozenset(
+    {"Fg", "pressure", "Fs", "Fb", "Fc", "T_error", "pH_error"}
+)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers — kept for the JIT scan path
+# ---------------------------------------------------------------------------
+
 def _apply_window_fault(
     k: int,
     var: float,
     windows: List[Tuple[int, int, float]],
 ) -> Tuple[float, bool]:
-    """Apply a window-based fault if k falls within any window.
-
-    Args:
-        k: Current time step
-        var: Current variable value
-        windows: List of (k_start, k_end, fault_value) tuples
-
-    Returns:
-        Tuple of (new_value, fault_occurred)
-    """
+    """Apply a window-based fault if k falls within any window."""
     for k_start, k_end, value in windows:
         if k_start <= k <= k_end:
             return value, True
@@ -70,39 +213,19 @@ def _apply_window_fault(
 def get_temperature_sensor_error(k: int) -> float:
     """Get temperature sensor error (ramp function).
 
-    Error ramps from 0 at k=200 to 0.4 at k=800 and stays constant.
-
-    Args:
-        k: Current time step
-
-    Returns:
-        Temperature error [K]
+    Error ramps from 0 at k=FAULT_RAMP_START_STEP to FAULT_T_DRIFT_MAX
+    at k=FAULT_RAMP_END_STEP and stays constant thereafter.
     """
-    if k <= 200:
-        return 0.0
-    elif k <= 800:
-        return 0.4 * (k - 200) / (800 - 200)
-    else:
-        return 0.4
+    return _MATLAB_SENSOR_FAULT_7.get_value(k)
 
 
 def get_ph_sensor_error(k: int) -> float:
     """Get pH sensor error (ramp function).
 
-    Error ramps from 0 at k=200 to 0.1 at k=800 and stays constant.
-
-    Args:
-        k: Current time step
-
-    Returns:
-        pH error
+    Error ramps from 0 at k=FAULT_RAMP_START_STEP to FAULT_PH_DRIFT_MAX
+    at k=FAULT_RAMP_END_STEP and stays constant thereafter.
     """
-    if k <= 200:
-        return 0.0
-    elif k <= 800:
-        return 0.1 * (k - 200) / (800 - 200)
-    else:
-        return 0.1
+    return _MATLAB_SENSOR_FAULT_8.get_value(k)
 
 
 def apply_faults(
@@ -113,29 +236,19 @@ def apply_faults(
     Fs: float,
     Fb: float,
     Fc: float,
-) -> Tuple[float, float, float, float, float, float, float, bool]:
-    """Apply all applicable faults based on fault type.
+) -> FaultApplicationResult:
+    """Apply MATLAB faults.
 
-    Args:
-        k: Current time step
-        fault_type: Fault type (0-8)
-        Fg: Aeration rate
-        pressure: Vessel pressure
-        Fs: Substrate feed rate
-        Fb: Base flow rate
-        Fc: Coolant flow rate
-
-    Returns:
-        Tuple of (Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred)
+    Returns a :class:`FaultApplicationResult` with ``overridden={}`` (MATLAB
+    faults do not track per-variable override history).
     """
     fault_occurred = False
     T_error = 0.0
     pH_error = 0.0
 
     if fault_type == 0:
-        return Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred
+        return FaultApplicationResult(Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred, {})
 
-    # Variable-override faults (types 1-5 individual, type 6 = all)
     var_map = {"Fg": Fg, "pressure": pressure, "Fs": Fs, "Fb": Fb, "Fc": Fc}
     types_to_apply = range(1, 6) if fault_type == 6 else [fault_type]
     for ft in types_to_apply:
@@ -151,7 +264,6 @@ def apply_faults(
     Fb       = var_map["Fb"]
     Fc       = var_map["Fc"]
 
-    # Sensor faults (types 7-8 use ramp logic, not window tables)
     if fault_type == 7:
         T_error = get_temperature_sensor_error(k)
         fault_occurred = T_error > 0
@@ -160,120 +272,12 @@ def apply_faults(
         pH_error = get_ph_sensor_error(k)
         fault_occurred = pH_error > 0
 
-    return Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred
-
-
-# ============================================================
-# Custom fault system (runtime-injectable, stepper-only)
-# ============================================================
-
-# Valid variable names for actuator-stuck custom faults.
-CUSTOM_FAULT_VARIABLES = {"Fg", "Fs", "Fb", "Fc", "pressure"}
-
-# Valid fault types for CustomFault.
-CUSTOM_FAULT_TYPES = {"stuck", "sensor_drift"}
-
-
-@dataclass
-class CustomFault:
-    """A runtime-injectable fault with configurable severity and timing.
-
-    Custom faults are applied after MATLAB faults in ``step_simulation()``.
-    They do NOT affect the JIT-compiled scan path (``simulate_batch()``).
-
-    Two fault types are supported:
-
-    **Actuator stuck** (``fault_type="stuck"``):
-        Overrides the named actuator to ``stuck_value`` for every step
-        within the activation window. The agent's recipe overrides and
-        PID output are silently replaced — just like a real stuck valve.
-
-        Example: aeration valve stuck at 20 m³/min from hour 80 onward::
-
-            CustomFault(
-                fault_type="stuck",
-                variable="Fg",
-                stuck_value=20.0,
-                start_step=400,     # hour 80 at h=0.2
-            )
-
-    **Sensor drift** (``fault_type="sensor_drift"``):
-        Adds a linearly ramping error to the temperature or pH sensor
-        reading. The drift starts at 0 and reaches ``stuck_value`` over
-        ``ramp_steps`` steps after ``start_step``.
-
-        - ``variable="T_error"``: temperature sensor drift [K]
-        - ``variable="pH_error"``: pH sensor drift [pH units]
-
-        Example: pH sensor drifts +0.3 over 200 steps starting at step 500::
-
-            CustomFault(
-                fault_type="sensor_drift",
-                variable="pH_error",
-                stuck_value=0.3,
-                start_step=500,
-                ramp_steps=200,
-            )
-
-    Attributes:
-        fault_id: Unique identifier (auto-assigned by inject_custom_fault).
-        fault_type: "stuck" for actuator override, "sensor_drift" for sensor.
-        variable: Affected variable name. For "stuck": one of
-            {Fg, Fs, Fb, Fc, pressure}. For "sensor_drift": one of
-            {T_error, pH_error}.
-        stuck_value: Override value for "stuck", or max drift magnitude
-            for "sensor_drift".
-        start_step: Step k at which the fault activates (inclusive).
-            None means activate immediately (from current step).
-        end_step: Step k at which the fault deactivates (inclusive).
-            None means the fault persists until explicitly cleared.
-        ramp_steps: For "sensor_drift" only — number of steps over which
-            the error ramps from 0 to ``stuck_value``. Ignored for "stuck".
-        description: Human-readable label for event log / observability.
-    """
-
-    fault_id: str = ""
-    fault_type: str = "stuck"
-    variable: str = "Fg"
-    stuck_value: float = 0.0
-    start_step: Optional[int] = None
-    end_step: Optional[int] = None
-    ramp_steps: int = 1
-    description: str = ""
-
-    def is_active(self, k: int) -> bool:
-        """Return True if this fault is active at step k."""
-        if self.start_step is not None and k < self.start_step:
-            return False
-        if self.end_step is not None and k > self.end_step:
-            return False
-        return True
-
-    def get_value(self, k: int) -> float:
-        """Return the fault value at step k.
-
-        For "stuck" faults, returns ``stuck_value`` when active, 0 otherwise.
-        For "sensor_drift", returns a linearly ramped value from 0 to
-        ``stuck_value`` over ``ramp_steps`` after ``start_step``.
-        """
-        if not self.is_active(k):
-            return 0.0
-
-        if self.fault_type == "stuck":
-            return self.stuck_value
-
-        # sensor_drift: linear ramp
-        start = self.start_step if self.start_step is not None else 0
-        elapsed = k - start
-        if self.ramp_steps <= 0:
-            return self.stuck_value
-        progress = min(elapsed / self.ramp_steps, 1.0)
-        return self.stuck_value * progress
+    return FaultApplicationResult(Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred, {})
 
 
 def apply_custom_faults(
     k: int,
-    custom_faults: List[CustomFault],
+    custom_faults: List["CustomFault"],
     Fg: float,
     pressure: float,
     Fs: float,
@@ -281,35 +285,10 @@ def apply_custom_faults(
     Fc: float,
     T_error: float,
     pH_error: float,
-) -> Tuple[float, float, float, float, float, float, float, bool, Dict[str, float]]:
-    """Apply custom faults on top of MATLAB fault values.
-
-    Called in ``step_simulation()`` immediately after ``apply_faults()``.
-    Custom faults override actuator values (like MATLAB faults do) or
-    add sensor drift on top of any existing MATLAB sensor error.
-
-    This function never modifies the MATLAB fault system — it only layers
-    additional effects. If both a MATLAB fault and a custom fault target
-    the same variable, the custom fault wins (last-write-wins).
-
-    Args:
-        k: Current time step.
-        custom_faults: List of active CustomFault instances.
-        Fg: Aeration rate (post-MATLAB-fault).
-        pressure: Vessel pressure (post-MATLAB-fault).
-        Fs: Substrate feed rate (post-MATLAB-fault).
-        Fb: Base flow rate (post-MATLAB-fault).
-        Fc: Coolant flow rate (post-MATLAB-fault).
-        T_error: Temperature sensor error (post-MATLAB-fault).
-        pH_error: pH sensor error (post-MATLAB-fault).
-
-    Returns:
-        Tuple of (Fg, pressure, Fs, Fb, Fc, T_error, pH_error,
-        any_custom_active, overridden_vars) where overridden_vars maps
-        variable names to their pre-override values (for transparency).
-    """
+) -> FaultApplicationResult:
+    """Apply custom faults on top of MATLAB fault values."""
     if not custom_faults:
-        return Fg, pressure, Fs, Fb, Fc, T_error, pH_error, False, {}
+        return FaultApplicationResult(Fg, pressure, Fs, Fb, Fc, T_error, pH_error, False, {})
 
     var_map = {"Fg": Fg, "pressure": pressure, "Fs": Fs, "Fb": Fb, "Fc": Fc}
     any_active = False
@@ -335,11 +314,126 @@ def apply_custom_faults(
                 pH_error += drift
                 overridden["pH_error"] = pH_error - drift
 
-    return (
+    return FaultApplicationResult(
         var_map["Fg"], var_map["pressure"], var_map["Fs"],
         var_map["Fb"], var_map["Fc"],
         T_error, pH_error, any_active, overridden,
     )
+
+
+def apply_all_faults(
+    k: int,
+    fault_type: int,
+    custom_faults: List["CustomFault"],
+    Fg: float,
+    pressure: float,
+    Fs: float,
+    Fb: float,
+    Fc: float,
+) -> FaultApplicationResult:
+    """Apply MATLAB faults then custom faults in a single call.
+
+    This is the canonical entry point for the stepper path. Both
+    ``api.py`` and any future callers should use this instead of calling
+    ``apply_faults`` and ``apply_custom_faults`` independently.
+
+    Args:
+        k: Current time step.
+        fault_type: MATLAB fault type (0-8).
+        custom_faults: List of active CustomFault instances.
+        Fg, pressure, Fs, Fb, Fc: Current actuator values.
+
+    Returns:
+        :class:`FaultApplicationResult` with combined MATLAB + custom fault
+        effects.  ``any_active`` is True if any fault was triggered.
+        ``overridden`` reflects variables changed by custom faults only.
+    """
+    matlab = apply_faults(k, fault_type, Fg, pressure, Fs, Fb, Fc)
+    custom = apply_custom_faults(
+        k, custom_faults,
+        matlab.fg, matlab.pressure, matlab.fs, matlab.fb, matlab.fc,
+        matlab.t_error, matlab.ph_error,
+    )
+    return FaultApplicationResult(
+        custom.fg, custom.pressure, custom.fs, custom.fb, custom.fc,
+        custom.t_error, custom.ph_error,
+        matlab.any_active or custom.any_active,
+        custom.overridden,
+    )
+
+
+# ============================================================
+# Custom fault system (runtime-injectable, stepper-only)
+# ============================================================
+
+# Valid variable names for actuator-stuck custom faults.
+CUSTOM_FAULT_VARIABLES = {"Fg", "Fs", "Fb", "Fc", "pressure"}
+
+# Valid fault types for CustomFault.
+CUSTOM_FAULT_TYPES = {"stuck", "sensor_drift"}
+
+
+@dataclass
+class CustomFault(Fault):
+    """A runtime-injectable fault with configurable severity and timing.
+
+    Implements the ``Fault`` ABC so it can be handled alongside MATLAB faults
+    polymorphically.
+
+    Custom faults are applied after MATLAB faults in ``step_simulation()``.
+    They do NOT affect the JIT-compiled scan path (``simulate_batch()``).
+
+    Two fault types are supported:
+
+    **Actuator stuck** (``fault_type="stuck"``):
+        Overrides the named actuator to ``stuck_value`` for every step
+        within the activation window.
+
+    **Sensor drift** (``fault_type="sensor_drift"``):
+        Adds a linearly ramping error to the temperature or pH sensor.
+
+    Attributes:
+        fault_id: Unique identifier (auto-assigned by inject_custom_fault).
+        fault_type: "stuck" or "sensor_drift".
+        variable: Affected variable name.
+        stuck_value: Override value or max drift magnitude.
+        start_step: Activation step (None = immediate).
+        end_step: Deactivation step (None = permanent).
+        ramp_steps: Ramp duration for sensor_drift.
+        _description: Human-readable label.
+    """
+
+    fault_id: str = ""
+    fault_type: str = "stuck"
+    variable: str = "Fg"
+    stuck_value: float = 0.0
+    start_step: Optional[int] = None
+    end_step: Optional[int] = None
+    ramp_steps: int = 1
+    _description: str = field(default="", repr=False)
+
+    def is_active(self, k: int) -> bool:
+        if self.start_step is not None and k < self.start_step:
+            return False
+        if self.end_step is not None and k > self.end_step:
+            return False
+        return True
+
+    def get_value(self, k: int) -> float:
+        if not self.is_active(k):
+            return 0.0
+        if self.fault_type == "stuck":
+            return self.stuck_value
+        # sensor_drift: linear ramp
+        start = self.start_step if self.start_step is not None else 0
+        elapsed = k - start
+        if self.ramp_steps <= 0:
+            return self.stuck_value
+        progress = min(elapsed / self.ramp_steps, 1.0)
+        return self.stuck_value * progress
+
+    def description(self) -> str:
+        return self._description or f"{self.fault_type} on {self.variable}={self.stuck_value}"
 
 
 def inject_custom_fault(
@@ -353,21 +447,6 @@ def inject_custom_fault(
     description: str = "",
 ) -> CustomFault:
     """Create a CustomFault and append it to the faults list.
-
-    Validates parameters and auto-assigns a unique fault_id.
-
-    Args:
-        faults_list: Mutable list to append the new fault to.
-        fault_type: "stuck" or "sensor_drift".
-        variable: Target variable name.
-        stuck_value: Override value or max drift magnitude.
-        start_step: Activation step (None = immediate).
-        end_step: Deactivation step (None = permanent).
-        ramp_steps: Ramp duration for sensor_drift (ignored for stuck).
-        description: Human-readable label.
-
-    Returns:
-        The created CustomFault.
 
     Raises:
         ValueError: If fault_type or variable is invalid.
@@ -398,7 +477,7 @@ def inject_custom_fault(
         start_step=start_step,
         end_step=end_step,
         ramp_steps=ramp_steps,
-        description=description or f"{fault_type} on {variable}={stuck_value}",
+        _description=description or f"{fault_type} on {variable}={stuck_value}",
     )
     faults_list.append(fault)
     return fault
@@ -410,12 +489,6 @@ def clear_custom_fault(
     variable: Optional[str] = None,
 ) -> List[CustomFault]:
     """Remove custom faults by ID or variable name.
-
-    Args:
-        faults_list: Mutable list of custom faults.
-        fault_id: Remove the fault with this exact ID.
-        variable: Remove all faults targeting this variable.
-            If both fault_id and variable are None, clears all custom faults.
 
     Returns:
         List of removed faults (for event logging).
@@ -444,22 +517,9 @@ def get_fault_info(
     matlab_fault_type: int,
     custom_faults: List[CustomFault],
 ) -> Dict:
-    """Get a complete report of all active faults at step k.
-
-    Combines MATLAB fault status with custom fault status for
-    observability. Used by MCP tools (get_faults, observe_batch).
-
-    Args:
-        k: Current time step.
-        matlab_fault_type: MATLAB fault type (0-8).
-        custom_faults: List of custom faults.
-
-    Returns:
-        Dict with matlab_faults, custom_faults, and affected_variables.
-    """
-    # MATLAB fault status
+    """Get a complete report of all active faults at step k."""
     matlab_active = []
-    matlab_affected = set()
+    matlab_affected: set = set()
     if matlab_fault_type != 0:
         types_to_check = range(1, 6) if matlab_fault_type == 6 else [matlab_fault_type]
         for ft in types_to_check:
@@ -496,9 +556,8 @@ def get_fault_info(
                 })
                 matlab_affected.add("pH_error")
 
-    # Custom fault status
     custom_active = []
-    custom_affected = set()
+    custom_affected: set = set()
     for f in custom_faults:
         active = f.is_active(k)
         info = {
@@ -507,7 +566,7 @@ def get_fault_info(
             "variable": f.variable,
             "stuck_value": f.stuck_value,
             "active": active,
-            "description": f.description,
+            "description": f.description(),
         }
         if f.start_step is not None:
             info["start_step"] = f.start_step
@@ -520,7 +579,6 @@ def get_fault_info(
             custom_affected.add(f.variable)
 
     all_affected = matlab_affected | custom_affected
-
     return {
         "matlab_fault_type": matlab_fault_type,
         "matlab_active": matlab_active,
@@ -530,7 +588,6 @@ def get_fault_info(
     }
 
 
-# Human-readable descriptions for MATLAB fault types.
 _FAULT_DESCRIPTIONS: Dict[int, str] = {
     0: "No faults",
     1: "Aeration valve stuck",
