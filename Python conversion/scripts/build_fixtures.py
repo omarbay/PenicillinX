@@ -70,8 +70,41 @@ def convert_octave_to_npz() -> None:
     print("wrote *.npz fixtures")
 
 
+# Timepoints sampled across the 1150-step batch (h = 0.2, T = 230) for
+# Raman_Spec output parity.
+RAMAN_ORACLE_SAMPLE_INDICES = (50, 200, 500, 800, 1000)
+
+
+def convert_octave_raman_oracle() -> None:
+    """Extract the compact Raman-spectrum parity fixture from the Octave oracle.
+
+    Reads IndPenSim_V2.01/oracle_data_raman.mat (produced by
+    scripts/octave_oracle_raman.m with Raman_spec = 1) and writes
+    tests/fixtures/oracle_raman_spec.npz with Raman_Spec columns at
+    several timepoints across the batch. Raman_spec = 1 skips
+    Substrate_prediction, so no PAA_pred field is saved.
+    """
+    src = MATLAB_DIR / "oracle_data_raman.mat"
+    if not src.exists():
+        print(f"skipping Raman oracle extract ({src} not present)")
+        return
+    fx = REPO_ROOT / "Python conversion" / "tests" / "fixtures"
+    d = sio.loadmat(str(src), simplify_cells=True)
+    X = d["X"]
+    rs = np.asarray(X["Raman_Spec"]["Intensity"])  # (2200, N)
+    n_cols = rs.shape[1]
+    payload = {"n_steps": np.asarray(n_cols)}
+    for k in RAMAN_ORACLE_SAMPLE_INDICES:
+        if k >= n_cols:
+            continue
+        payload[f"raman_spec_{k}"] = rs[:, k].astype(np.float64)
+    np.savez_compressed(fx / "oracle_raman_spec.npz", **payload)
+    print(f"wrote oracle_raman_spec.npz (n_steps={n_cols})")
+
+
 if __name__ == "__main__":
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     build_reference_spectrum()
     build_pls_coefficients()
     convert_octave_to_npz()
+    convert_octave_raman_oracle()

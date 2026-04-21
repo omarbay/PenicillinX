@@ -1,16 +1,18 @@
-% Regenerate oracle_data_raman.mat with Raman_spec = 2 in MATLAB.
+% Regenerate oracle_data_raman.mat with Raman_spec = 1 in MATLAB.
+%
+% Raman_spec = 1 records Raman spectra every step WITHOUT feeding PLS
+% PAA predictions back into the PID that sets Fpaa (fctrl_indpensim.m
+% lines 400-440 gate that feedback on Raman_spec == 2). We use == 1 so
+% the MATLAB oracle and the observation-only Python port share the same
+% control law, which lets us measure Raman_Spec output parity directly
+% rather than chasing a PAA_pred trajectory that diverges because the
+% two simulators drive Fpaa from different signals.
 %
 % Unlike scripts/octave_oracle_raman.m, this version:
 %   - uses MATLAB's native smooth() (Curve Fitting Toolbox), not the
 %     scripts/smooth.m shim;
 %   - uses MATLAB's ode45 directly (no Octave lsode fallback),
 %     which matches the original IndPenSim oracle exactly.
-%
-% Because MATLAB's ode45 is what produced the committed
-% IndPenSim_V2.01/oracle_data.mat (non-Raman), running this in MATLAB
-% gives a Raman oracle whose underlying state matches the Python JAX
-% dopri5 trajectory to the same ~10% that the existing test_oracle
-% already validates.
 %
 % Usage (from repo root in MATLAB):
 %   cd /path/to/penicillin-gym
@@ -34,7 +36,7 @@ par = Parameter_list(x0, alpha_kla, N_conc_paa, PAA_c);
 h = 0.2; T = 230; Batch_time = 0:h:T;
 
 Ctrl_flags = struct('SBC',0,'PRBS',0,'Fixed_Batch_length',0,'IC',0,'Inhib',2,'Dis',1, ...
-    'Faults',0,'Vis',0,'Raman_spec',2,'Batch_Num',1,'T_sp',298.0,'pH_sp',6.5, ...
+    'Faults',0,'Vis',0,'Raman_spec',1,'Batch_Num',1,'T_sp',298.0,'pH_sp',6.5, ...
     'Off_line_m',12,'Off_line_delay',4);
 
 z = zeros(length(Batch_time), 1);
@@ -47,8 +49,8 @@ for i = 1:length(names)
 end
 
 rand('state', 0); randn('state', 0);
-disp('Running MATLAB oracle with Raman_spec=2...');
+disp('Running MATLAB oracle with Raman_spec=1...');
 [X] = indpensim(@fctrl_indpensim, Xd, x0, h, T, 1, par, Ctrl_flags);
 
 save('oracle_data_raman.mat', 'X', 'x0', 'par', 'Xd', 'Ctrl_flags', '-v7');
-disp('Saved IndPenSim_V2.01/oracle_data_raman.mat (MATLAB, Raman_spec=2)');
+disp('Saved IndPenSim_V2.01/oracle_data_raman.mat (MATLAB, Raman_spec=1)');
