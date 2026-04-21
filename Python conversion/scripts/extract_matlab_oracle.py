@@ -16,7 +16,7 @@ import numpy as np
 import scipy.io as sio
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ORACLE    = REPO_ROOT / "IndPenSim_V2.01" / "oracle_data_raman.mat"
+ORACLE    = REPO_ROOT / "Python conversion" / "tests" / "oracle_data_raman.mat"
 OUT       = REPO_ROOT / "Python conversion" / "tests" / "fixtures" / "oracle_raman_paa_matlab.npz"
 
 # Timepoints sampled across the 1150-step batch (h = 0.2, T = 230).
