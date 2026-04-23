@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "indpensim"
+name = "penicillin-gym"
 version = "0.1.0"
-description = "Industrial Penicillin Simulation in Python/JAX"
+description = "Differentiable JAX bioreactor simulator and RL gym for industrial penicillin fermentation"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "Academic Use"}
@@ -52,17 +52,14 @@ docs = [
 mcp = [
     "mcp>=1.0.0",
 ]
-orchestrator = [
-    "mcp>=1.0.0",
-]
 
 [project.urls]
 Homepage = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator"
 Documentation = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator#readme"
 
 [tool.setuptools.packages.find]
-where = ["Python conversion"]
-include = ["indpensim*", "orchestrator*"]
+where   = ["src"]
+include = ["penicillin_gym*"]
 
 [tool.black]
 line-length = 88
@@ -80,10 +77,10 @@ warn_unused_ignores = true
 plugins = []
 
 [tool.pytest.ini_options]
-testpaths = ["Python conversion/tests"]
+testpaths  = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"
-pythonpath = ["Python conversion"]
+pythonpath = ["src"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
 ]
