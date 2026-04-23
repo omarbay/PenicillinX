@@ -1,11 +1,11 @@
 """Backward-compatible entry point for MCP server.
 
-Delegates to orchestrator.tools. All tool functions are re-exported
+Delegates to penicillin_gym.mcp. All tool functions are re-exported
 for scripts that import them by name (e.g., demos/mcp_agent_demo.py).
 
 Usage:
-    python -m orchestrator.mcp_tools          # stdio transport
-    python -m orchestrator.mcp_tools --sse     # SSE transport
+    python -m penicillin_gym.mcp          # stdio transport
+    python -m penicillin_gym.mcp --sse     # SSE transport
 
 Requires: pip install mcp
 """

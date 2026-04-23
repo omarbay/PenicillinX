@@ -1,4 +1,4 @@
-"""Pydantic models for the orchestrator API.
+"""Pydantic models for the penicillin_gym API.
 
 Defines Observation, Action, and RewardInfo schemas with validation,
 JSON serialization, and field documentation.

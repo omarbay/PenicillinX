@@ -1,7 +1,7 @@
 """FermentationEnv — gym-like environment for step-by-step fermentation control.
 
-Thin wrapper around indpensim.api stepper functions. All simulator access
-goes through api.py — this module never imports from indpensim internals.
+Thin wrapper around penicillin_gym.sim.api stepper functions. All simulator access
+goes through penicillin_gym.sim.api — this module never imports from sim internals.
 
 Usage:
     env = FermentationEnv(seed=42)
@@ -56,7 +56,7 @@ class FermentationEnv:
     - run_to_completion() fast path for finishing with default recipe
     - History export as DataFrame
 
-    All simulator access goes through indpensim.api — the boundary rule.
+    All simulator access goes through penicillin_gym.sim.api — the boundary rule.
     """
 
     def __init__(

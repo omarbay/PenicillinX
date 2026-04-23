@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
+mcp = pytest.importorskip("mcp", reason="mcp extra not installed")
+
 from penicillin_gym.mcp._server import sessions, _snapshots
 from penicillin_gym.mcp.lifecycle import start_batch
 from penicillin_gym.mcp.control import advance_time

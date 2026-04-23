@@ -1,4 +1,4 @@
-"""Base class for orchestrator services.
+"""Base class for penicillin_gym.env services.
 
 Provides shared error handling, logging, and DataFrame validation
 used by analytics, economics, and harvest services.
