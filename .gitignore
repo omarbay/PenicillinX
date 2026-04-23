@@ -17,3 +17,4 @@ IndPenSim_V2.01/oracle_data_raman.mat
 Python conversion/scripts/octave_smoke_input.mat
 Python conversion/tests/fixtures/*.mat
 Python conversion/tests/oracle_data_raman.mat
+.worktrees/
