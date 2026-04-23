@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import List
 
-from orchestrator.services import (
+from penicillin_gym.env.analysis import (
     classify_phase,
     cumulative_harvested_kg,
     in_reactor_kg,
-    compute_costs,
 )
+from penicillin_gym.env.economics import compute_costs
 from penicillin_gym.mcp._server import mcp, sessions
 from penicillin_gym.mcp._helpers import with_session
 

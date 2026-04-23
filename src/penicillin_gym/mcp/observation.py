@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from orchestrator.services import cumulative_harvested_kg, in_reactor_kg, hours_to_steps
+from penicillin_gym.env.analysis import cumulative_harvested_kg, in_reactor_kg, hours_to_steps
 from penicillin_gym.mcp._server import mcp, sessions
 from penicillin_gym.mcp._helpers import with_session
 

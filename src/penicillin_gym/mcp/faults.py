@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from orchestrator.services import hours_to_steps, STEP_HOURS
+from penicillin_gym.env.analysis import hours_to_steps, STEP_HOURS
 from penicillin_gym.mcp._server import mcp, sessions
 from penicillin_gym.mcp._helpers import with_session
 from penicillin_gym.sim.control.faults import ALLOWED_FAULT_VARIABLES

@@ -7,7 +7,7 @@ from typing import List, Optional
 from penicillin_gym.sim.api import SimulationConfig
 from penicillin_gym.env.gym import FermentationEnv
 from penicillin_gym.env.schemas import Action
-from orchestrator.services import cumulative_harvested_kg, in_reactor_kg, resolve_step_count
+from penicillin_gym.env.analysis import cumulative_harvested_kg, in_reactor_kg, resolve_step_count
 from penicillin_gym.mcp.formatting import step_result
 from penicillin_gym.mcp._server import mcp, sessions
 from penicillin_gym.mcp._helpers import get_env_or_raise, with_session

@@ -5,8 +5,7 @@ import pandas as pd
 import pytest
 
 from penicillin_gym.env.schemas import Observation
-from orchestrator.services import (
-    # analytics
+from penicillin_gym.env.analysis import (
     classify_phase,
     PhaseResult,
     cumulative_harvested_kg,
@@ -16,17 +15,10 @@ from orchestrator.services import (
     steps_to_hours,
     resolve_step_count,
     STEP_HOURS,
-    # economics
-    compute_costs,
-    CostBreakdown,
-    COST_RATES,
-    # harvest
-    drain_reactor,
-    DrainResult,
-    HEEL_VOLUME,
-    # formatting
-    step_result,
 )
+from penicillin_gym.env.economics import compute_costs, CostBreakdown, COST_RATES
+from penicillin_gym.env.harvest import drain_reactor, DrainResult, HEEL_VOLUME
+from penicillin_gym.mcp.formatting import step_result
 
 
 # ---- Time conversion tests ----

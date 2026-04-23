@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from orchestrator.services import resolve_step_count, drain_reactor
+from penicillin_gym.env.analysis import resolve_step_count
+from penicillin_gym.env.harvest import drain_reactor
 from penicillin_gym.env.schemas import Action
 from penicillin_gym.mcp.formatting import step_result
 from penicillin_gym.mcp._server import mcp, sessions
