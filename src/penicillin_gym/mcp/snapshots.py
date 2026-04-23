@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 from typing import Optional
 
-from orchestrator.tools._server import mcp, sessions, _snapshots
-from orchestrator.tools._helpers import with_session
+from penicillin_gym.mcp._server import mcp, sessions, _snapshots
+from penicillin_gym.mcp._helpers import with_session
 
 
 @mcp.tool()
@@ -162,7 +162,7 @@ def list_snapshots() -> dict:
     """
     results = []
     for name, (sid, stepper) in _snapshots.items():
-        from indpensim.api import get_observation_from_stepper
+        from penicillin_gym.sim.api import get_observation_from_stepper
         obs_dict = get_observation_from_stepper(stepper)
         results.append({
             "name": name,

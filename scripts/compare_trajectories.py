@@ -11,10 +11,10 @@ Usage:
 import argparse
 import numpy as np
 import scipy.io
-from indpensim.simulation import indpensim
-from indpensim.core.types import InitialConditions, ControlFlags
-from indpensim.core.parameters import ModelParameters
-from indpensim.disturbances.generator import DisturbanceArrays
+from penicillin_gym.sim.simulation import indpensim
+from penicillin_gym.sim.core.types import InitialConditions, ControlFlags
+from penicillin_gym.sim.core.parameters import ModelParameters
+from penicillin_gym.sim.disturbances.generator import DisturbanceArrays
 import jax.numpy as jnp
 
 

@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from indpensim.core.types import BatchData
+from penicillin_gym.sim.core.types import BatchData
 
 
 class TestBatchDataRamanFields:
@@ -30,7 +30,7 @@ class TestBatchDataRamanFields:
         assert b.PAA_pred.y.shape == (int(230.0 / 0.2),)
 
 
-from indpensim.api import SimulationConfig, run_batch
+from penicillin_gym.sim.api import SimulationConfig, run_batch
 
 
 def _tiny_batch(**overrides):
@@ -72,7 +72,7 @@ class TestRamanScanIntegration:
         (which may itself be MA-smoothed), not raw PLS outputs. See
         Substrate_prediction.m lines 13-15.
         """
-        from indpensim.analytics.pls import pls_step
+        from penicillin_gym.sim.sensors.pls import pls_step
         cfg = _tiny_batch(batch_length=10.0)
         res = run_batch(cfg)
         spec = np.asarray(res.data.Raman_Spec.y)

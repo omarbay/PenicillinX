@@ -3,7 +3,7 @@
 Contains fundamental types, parameters, ODE system, and numerical solvers.
 """
 
-from indpensim.core.types import (
+from penicillin_gym.sim.core.types import (
     InitialConditions,
     ControlFlags,
     SimulationState,
@@ -13,7 +13,7 @@ from indpensim.core.types import (
     StateIndex,
     ControlOutputIndex,
 )
-from indpensim.core.parameters import ModelParameters, create_default_parameters
+from penicillin_gym.sim.core.parameters import ModelParameters, create_default_parameters
 
 __all__ = [
     "InitialConditions",

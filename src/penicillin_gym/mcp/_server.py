@@ -15,7 +15,7 @@ except ImportError:
         "MCP server requires the 'mcp' package. Install with: pip install mcp"
     )
 
-from orchestrator.session import SessionManager
+from penicillin_gym.mcp.session import SessionManager
 
 mcp = FastMCP(
     "IndPenSim Fermentation Simulator",

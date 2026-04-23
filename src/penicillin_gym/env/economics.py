@@ -17,9 +17,9 @@ from typing import Optional
 
 import pandas as pd
 
-from orchestrator.schemas import Observation
-from orchestrator.services.analytics import STEP_HOURS
-from orchestrator.services.base import BaseService
+from penicillin_gym.env.schemas import Observation
+from penicillin_gym.env.analysis import STEP_HOURS
+from penicillin_gym.env._base import BaseService
 
 
 class EconomicsService(BaseService):

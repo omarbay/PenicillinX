@@ -32,7 +32,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from indpensim.constants import (
+from penicillin_gym.sim.constants import (
     FAULT_RAMP_START_STEP,
     FAULT_RAMP_END_STEP,
     FAULT_RAMP_SPAN,

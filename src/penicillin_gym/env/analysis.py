@@ -17,8 +17,8 @@ from typing import Optional
 
 import pandas as pd
 
-from orchestrator.schemas import Observation
-from orchestrator.services.base import BaseService
+from penicillin_gym.env.schemas import Observation
+from penicillin_gym.env._base import BaseService
 
 
 class AnalyticsService(BaseService):

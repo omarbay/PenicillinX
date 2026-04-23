@@ -15,8 +15,8 @@ import inspect
 import typing
 from typing import Optional
 
-from orchestrator.schemas import Action
-from orchestrator.tools._server import sessions
+from penicillin_gym.env.schemas import Action
+from penicillin_gym.mcp._server import sessions
 
 
 def get_env_or_raise(session_id: str):

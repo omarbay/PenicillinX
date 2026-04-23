@@ -2,7 +2,7 @@
 
 import pytest
 
-from orchestrator.session import SessionManager
+from penicillin_gym.mcp.session import SessionManager
 
 
 @pytest.fixture

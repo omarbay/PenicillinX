@@ -10,8 +10,8 @@ from orchestrator.services import (
     in_reactor_kg,
     compute_costs,
 )
-from orchestrator.tools._server import mcp, sessions
-from orchestrator.tools._helpers import with_session
+from penicillin_gym.mcp._server import mcp, sessions
+from penicillin_gym.mcp._helpers import with_session
 
 
 @mcp.tool()

@@ -17,10 +17,10 @@ import jax.numpy as jnp
 from jaxtyping import Array, Float
 import diffrax
 
-from indpensim.core.types import SimulationState, ControlInputs, StateIndex
-from indpensim.core.parameters import ModelParameters
-from indpensim.core.ode import compute_derivatives
-from indpensim.constants import (
+from penicillin_gym.sim.core.types import SimulationState, ControlInputs, StateIndex
+from penicillin_gym.sim.core.parameters import ModelParameters
+from penicillin_gym.sim.core.ode import compute_derivatives
+from penicillin_gym.sim.constants import (
     ODE_SUBSTEPS,
     STATE_CLAMP_MIN,
     DO2_CHECK_THRESHOLD,

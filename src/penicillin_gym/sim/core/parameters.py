@@ -17,7 +17,7 @@ import jax.numpy as jnp
 import jax.random as jr
 import equinox as eqx
 
-from indpensim.core.types import InitialConditions
+from penicillin_gym.sim.core.types import InitialConditions
 
 
 class ModelParameters(eqx.Module):

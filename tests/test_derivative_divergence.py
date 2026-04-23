@@ -11,9 +11,9 @@ import pytest
 import jax.numpy as jnp
 import scipy.io
 from pathlib import Path
-from indpensim.core.ode import compute_derivatives
-from indpensim.core.types import SimulationState, ControlInputs
-from indpensim.core.parameters import ModelParameters
+from penicillin_gym.sim.core.ode import compute_derivatives
+from penicillin_gym.sim.core.types import SimulationState, ControlInputs
+from penicillin_gym.sim.core.parameters import ModelParameters
 
 
 def load_oracle_data():

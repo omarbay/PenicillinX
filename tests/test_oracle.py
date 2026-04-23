@@ -9,14 +9,14 @@ from typing import Dict
 import time
 
 
-from indpensim.core.types import (
+from penicillin_gym.sim.core.types import (
     InitialConditions,
     ControlFlags,
     BatchData,
 )
-from indpensim.core.parameters import ModelParameters
-from indpensim.disturbances.generator import DisturbanceArrays
-from indpensim.simulation import indpensim
+from penicillin_gym.sim.core.parameters import ModelParameters
+from penicillin_gym.sim.disturbances.generator import DisturbanceArrays
+from penicillin_gym.sim.simulation import indpensim
 
 class TestOracle:
     """Compare Python implementation against MATLAB oracle data."""

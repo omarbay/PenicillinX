@@ -11,10 +11,10 @@ import jax.random as jr
 import numpy as np
 import time
 
-from indpensim.core.types import InitialConditions, ControlFlags
-from indpensim.core.parameters import create_parameters_with_variation
-from indpensim.disturbances.generator import generate_disturbances
-from indpensim.simulation import indpensim
+from penicillin_gym.sim.core.types import InitialConditions, ControlFlags
+from penicillin_gym.sim.core.parameters import create_parameters_with_variation
+from penicillin_gym.sim.disturbances.generator import generate_disturbances
+from penicillin_gym.sim.simulation import indpensim
 
 # ---- Setup ----
 h = 0.2       # sampling interval [h]

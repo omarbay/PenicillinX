@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from indpensim.api import SimulationConfig
-from orchestrator.env import FermentationEnv
-from orchestrator.schemas import Action
+from penicillin_gym.sim.api import SimulationConfig
+from penicillin_gym.env.gym import FermentationEnv
+from penicillin_gym.env.schemas import Action
 from orchestrator.services import cumulative_harvested_kg, in_reactor_kg, resolve_step_count
-from orchestrator.services.formatting import step_result
-from orchestrator.tools._server import mcp, sessions
-from orchestrator.tools._helpers import get_env_or_raise, with_session
+from penicillin_gym.mcp.formatting import step_result
+from penicillin_gym.mcp._server import mcp, sessions
+from penicillin_gym.mcp._helpers import get_env_or_raise, with_session
 
 
 @mcp.tool()
@@ -91,7 +91,7 @@ def start_batch(
 
     # Include fault info if faults are configured
     if faults != 0:
-        from indpensim.control.faults import _FAULT_DESCRIPTIONS
+        from penicillin_gym.sim.control.faults import _FAULT_DESCRIPTIONS
         result["fault_info"] = {
             "type": faults,
             "description": _FAULT_DESCRIPTIONS.get(faults, f"fault type {faults}"),

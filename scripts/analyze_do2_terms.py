@@ -11,7 +11,7 @@ import argparse
 import jax.numpy as jnp
 import numpy as np
 import scipy.io
-from indpensim.core.parameters import ModelParameters
+from penicillin_gym.sim.core.parameters import ModelParameters
 
 
 def load_oracle_data(oracle_path='tests/oracle_data.mat'):

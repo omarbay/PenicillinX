@@ -10,7 +10,7 @@ class TestTypes:
     """Test core type definitions."""
     
     def test_initial_conditions_defaults(self):
-        from indpensim.core.types import InitialConditions
+        from penicillin_gym.sim.core.types import InitialConditions
         
         x0 = InitialConditions()
         assert x0.S == 1.0
@@ -18,7 +18,7 @@ class TestTypes:
         assert x0.T == 297.0
     
     def test_simulation_state_from_initial(self):
-        from indpensim.core.types import InitialConditions, SimulationState
+        from penicillin_gym.sim.core.types import InitialConditions, SimulationState
         
         x0 = InitialConditions(pH=6.5)
         state = SimulationState.from_initial_conditions(x0)
@@ -28,7 +28,7 @@ class TestTypes:
         assert state.P == 0.0
     
     def test_simulation_state_to_from_array(self):
-        from indpensim.core.types import InitialConditions, SimulationState
+        from penicillin_gym.sim.core.types import InitialConditions, SimulationState
         
         x0 = InitialConditions()
         state = SimulationState.from_initial_conditions(x0)
@@ -45,7 +45,7 @@ class TestParameters:
     """Test parameter definitions."""
     
     def test_default_parameters(self):
-        from indpensim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.core.parameters import create_default_parameters
         
         params = create_default_parameters()
         assert params.mux_max == 0.41
@@ -53,7 +53,7 @@ class TestParameters:
         assert params.Henrys_c == 0.0251
     
     def test_parameter_array(self):
-        from indpensim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.core.parameters import create_default_parameters
         
         params = create_default_parameters()
         arr = params.to_array()
@@ -75,7 +75,7 @@ class TestParameters:
 ], ids=["proportional", "integral", "derivative", "sat_upper", "sat_lower", "ti_zero", "td_zero"])
 def test_pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h, expected):
     """Parametrized PID controller tests (incremental formulation)."""
-    from indpensim.control.pid import pid_controller
+    from penicillin_gym.sim.control.pid import pid_controller
     u = pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h)
     assert float(u) == pytest.approx(expected, rel=1e-9)
 
@@ -84,7 +84,7 @@ class TestSBC:
     """Test Sequential Batch Control."""
 
     def test_fs_recipe(self):
-        from indpensim.control.sbc import get_fs_setpoint
+        from penicillin_gym.sim.control.sbc import get_fs_setpoint
 
         assert get_fs_setpoint(10) == 8
         assert get_fs_setpoint(100) == 75
@@ -96,7 +96,7 @@ class TestSBC:
         Lookup semantics: return recipe[lowest_key >= k].
         Key=15 maps to 8.0; key=60 maps to 15.0.
         """
-        from indpensim.control.sbc import get_fs_setpoint
+        from penicillin_gym.sim.control.sbc import get_fs_setpoint
 
         # Before first key: lowest key >= 0 is 15 -> 8
         assert get_fs_setpoint(0) == pytest.approx(8.0)
@@ -110,14 +110,14 @@ class TestSBC:
         assert get_fs_setpoint(2000) == pytest.approx(80.0)
 
     def test_fg_recipe(self):
-        from indpensim.control.sbc import get_fg_setpoint
+        from penicillin_gym.sim.control.sbc import get_fg_setpoint
 
         assert get_fg_setpoint(30) == 30
         assert get_fg_setpoint(100) == 42
 
     def test_fg_recipe_boundaries(self):
         """Test Fg recipe boundary transitions."""
-        from indpensim.control.sbc import get_fg_setpoint
+        from penicillin_gym.sim.control.sbc import get_fg_setpoint
 
         # Before first key (40 -> 30): lowest key >= 1 is 40 -> 30
         assert get_fg_setpoint(1) == pytest.approx(30.0)
@@ -132,14 +132,14 @@ class TestDisturbances:
     """Test disturbance generation."""
     
     def test_zero_disturbances(self):
-        from indpensim.disturbances.generator import create_zero_disturbances
+        from penicillin_gym.sim.disturbances.generator import create_zero_disturbances
         
         dist = create_zero_disturbances(T=100.0, h=0.2)
         assert len(dist.distMuP) == 501  # 100/0.2 + 1
         assert float(dist.distMuP[0]) == 0.0
     
     def test_random_disturbances(self):
-        from indpensim.disturbances.generator import generate_disturbances_simple
+        from penicillin_gym.sim.disturbances.generator import generate_disturbances_simple
         
         key = jr.PRNGKey(42)
         dist = generate_disturbances_simple(key, T=100.0, h=0.2)
@@ -153,7 +153,7 @@ class TestBatchData:
     """Test batch data structure."""
     
     def test_create_batch(self):
-        from indpensim.core.types import BatchData
+        from penicillin_gym.sim.core.types import BatchData
         
         batch = BatchData.create(h=0.2, T=100.0)
         
@@ -167,7 +167,7 @@ class TestJAXConfiguration:
     
     def test_x64_enabled(self):
         """Verify x64 precision is enabled."""
-        import indpensim
+        import penicillin_gym.sim as indpensim
         assert indpensim.verify_jax_config() is True
     
     def test_array_precision_consistency(self):
@@ -177,8 +177,8 @@ class TestJAXConfiguration:
         Property 1: Array Precision Consistency
         Validates: Requirements 4.2
         """
-        from indpensim.core.types import InitialConditions, SimulationState
-        from indpensim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.core.types import InitialConditions, SimulationState
+        from penicillin_gym.sim.core.parameters import create_default_parameters
         import jax.numpy as jnp
         
         # Test initial conditions
@@ -252,9 +252,9 @@ class TestSolverSelection:
 
     def test_solver_selection_dopri5(self):
         """Test dopri5 solver selection."""
-        from indpensim.core.solver import solve_step
-        from indpensim.core.types import InitialConditions, SimulationState, ControlInputs
-        from indpensim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.core.solver import solve_step
+        from penicillin_gym.sim.core.types import InitialConditions, SimulationState, ControlInputs
+        from penicillin_gym.sim.core.parameters import create_default_parameters
 
         x0 = InitialConditions()
         state = SimulationState.from_initial_conditions(x0)
@@ -278,9 +278,9 @@ class TestSolverSelection:
 
     def test_solver_selection_rk4(self):
         """Test RK4 solver selection via simulation API."""
-        from indpensim.simulation import indpensim
-        from indpensim.core.types import InitialConditions, ControlFlags
-        from indpensim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.simulation import indpensim
+        from penicillin_gym.sim.core.types import InitialConditions, ControlFlags
+        from penicillin_gym.sim.core.parameters import create_default_parameters
 
         x0 = InitialConditions()
         params = create_default_parameters()
@@ -295,9 +295,9 @@ class TestSolverSelection:
 
     def test_solver_selection_euler(self):
         """Test Euler solver selection via simulation API."""
-        from indpensim.simulation import indpensim
-        from indpensim.core.types import InitialConditions, ControlFlags
-        from indpensim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.simulation import indpensim
+        from penicillin_gym.sim.core.types import InitialConditions, ControlFlags
+        from penicillin_gym.sim.core.parameters import create_default_parameters
 
         x0 = InitialConditions()
         params = create_default_parameters()
@@ -320,7 +320,7 @@ class TestEndToEnd:
 
     def test_simulate_batch_completes(self):
         """simulate_batch() runs and returns a populated BatchResult."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=10.0, seed=42)
 
@@ -330,7 +330,7 @@ class TestEndToEnd:
 
     def test_output_no_nan(self):
         """No output channel contains NaN after a short batch."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=10.0, seed=42)
 
@@ -340,7 +340,7 @@ class TestEndToEnd:
 
     def test_output_physical_plausibility(self):
         """Key states stay in physically plausible ranges after a short batch."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=10.0, seed=42)
 
@@ -352,7 +352,7 @@ class TestEndToEnd:
 
     def test_batch_statistics_populated(self):
         """BatchStatistics fields are populated and non-negative."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=10.0, seed=42)
 
@@ -362,7 +362,7 @@ class TestEndToEnd:
 
     def test_output_time_vector_correct_length(self):
         """Output channel length matches expected number of steps."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=10.0, sampling_time=0.2, seed=42)
         expected_steps = int(10.0 / 0.2)
@@ -372,7 +372,7 @@ class TestEndToEnd:
 
     def test_reproducibility_with_seed(self):
         """Same seed produces identical results."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         r1 = simulate_batch(batch_length=10.0, seed=99)
         r2 = simulate_batch(batch_length=10.0, seed=99)
@@ -396,7 +396,7 @@ class TestFaults:
     _Fc = 100.0
 
     def _call(self, k, fault_type):
-        from indpensim.control.faults import apply_faults
+        from penicillin_gym.sim.control.faults import apply_faults
         return apply_faults(k, fault_type, self._Fg, self._pressure,
                             self._Fs, self._Fb, self._Fc)
 
@@ -458,7 +458,7 @@ class TestFaults:
 
     def test_fault_6_all_faults_combined(self):
         """Fault 6: all actuator faults apply simultaneously in their windows."""
-        from indpensim.control.faults import apply_faults
+        from penicillin_gym.sim.control.faults import apply_faults
         # Use k=500 which is in both aeration (500-550) and pressure (500-520) windows
         r = apply_faults(500, 6, self._Fg, self._pressure, self._Fs, self._Fb, self._Fc)
         assert r.fg == pytest.approx(20.0)
@@ -467,7 +467,7 @@ class TestFaults:
 
     def test_fault_7_temperature_sensor_ramp(self):
         """Fault 7: T sensor error is 0 before k=200, ramps to 0.4 at k=800."""
-        from indpensim.control.faults import get_temperature_sensor_error
+        from penicillin_gym.sim.control.faults import get_temperature_sensor_error
 
         assert get_temperature_sensor_error(0) == pytest.approx(0.0)
         assert get_temperature_sensor_error(200) == pytest.approx(0.0)
@@ -478,7 +478,7 @@ class TestFaults:
 
     def test_fault_8_ph_sensor_ramp(self):
         """Fault 8: pH sensor error is 0 before k=200, ramps to 0.1 at k=800."""
-        from indpensim.control.faults import get_ph_sensor_error
+        from penicillin_gym.sim.control.faults import get_ph_sensor_error
 
         assert get_ph_sensor_error(0) == pytest.approx(0.0)
         assert get_ph_sensor_error(200) == pytest.approx(0.0)
@@ -505,7 +505,7 @@ class TestFaults:
 @pytest.mark.parametrize("inhib_mode", [0, 1, 2])
 def test_simulate_batch_inhib_modes(inhib_mode):
     """simulate_batch runs without NaN for all inhibition modes."""
-    from indpensim.api import simulate_batch
+    from penicillin_gym.sim.api import simulate_batch
 
     result = simulate_batch(batch_length=5.0, seed=42, inhib_mode=inhib_mode)
     assert not bool(jnp.isnan(result.data.S.y).any())
@@ -518,7 +518,7 @@ class TestExportMethods:
 
     def test_to_dataframe_columns(self):
         import pandas as pd
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=1.0, seed=42)
         df = result.to_dataframe()
@@ -531,7 +531,7 @@ class TestExportMethods:
         assert jnp.allclose(jnp.array(df["S"].values), result.data.S.y)
 
     def test_to_dict_structure(self):
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=1.0, seed=42)
         d = result.to_dict()
@@ -545,7 +545,7 @@ class TestMultipleBatches:
     """Tests for simulate_multiple_batches()."""
 
     def test_batches_are_diverse(self):
-        from indpensim.api import simulate_multiple_batches
+        from penicillin_gym.sim.api import simulate_multiple_batches
 
         results = simulate_multiple_batches(3, base_seed=42, batch_length=1.0)
         assert len(results) == 3
@@ -553,14 +553,14 @@ class TestMultipleBatches:
         assert not bool(jnp.allclose(results[1].data.S.y, results[2].data.S.y))
 
     def test_reproducibility(self):
-        from indpensim.api import simulate_multiple_batches
+        from penicillin_gym.sim.api import simulate_multiple_batches
 
         r1 = simulate_multiple_batches(3, base_seed=7, batch_length=1.0)
         r2 = simulate_multiple_batches(3, base_seed=7, batch_length=1.0)
         assert bool(jnp.allclose(r1[0].data.S.y, r2[0].data.S.y))
 
     def test_batch_numbers(self):
-        from indpensim.api import simulate_multiple_batches
+        from penicillin_gym.sim.api import simulate_multiple_batches
 
         results = simulate_multiple_batches(3, base_seed=42, batch_length=1.0)
         for i, r in enumerate(results):
@@ -568,14 +568,14 @@ class TestMultipleBatches:
 
     def test_vmap_matches_sequential(self):
         """Verify vmapped multi-batch matches individual single-batch runs."""
-        from indpensim.api import simulate_multiple_batches
-        from indpensim.simulation import indpensim
-        from indpensim.core.types import ControlFlags
-        from indpensim.core.parameters import (
+        from penicillin_gym.sim.api import simulate_multiple_batches
+        from penicillin_gym.sim.simulation import indpensim
+        from penicillin_gym.sim.core.types import ControlFlags
+        from penicillin_gym.sim.core.parameters import (
             create_randomized_initial_conditions,
             create_parameters_with_variation,
         )
-        from indpensim.disturbances.generator import generate_disturbances_simple
+        from penicillin_gym.sim.disturbances.generator import generate_disturbances_simple
         import jax.random as jr
 
         B = 3
@@ -615,7 +615,7 @@ class TestOfflineMeasurements:
     """Tests for offline measurement channels."""
 
     def test_offline_channels_exist(self):
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=50.0, seed=42)
         assert hasattr(result.data, "P_offline")
@@ -626,7 +626,7 @@ class TestOfflineMeasurements:
 
     def test_offline_channels_nan_at_non_measurement_steps(self):
         """Steps that are not measurement triggers should store NaN."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=50.0, seed=42)
         p_offline = result.data.P_offline.y
@@ -635,7 +635,7 @@ class TestOfflineMeasurements:
 
     def test_offline_channels_populated_at_measurement_steps(self):
         """Measurement steps should store the delayed online value."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         Off_line_m = 12
         Off_line_delay = 4
@@ -660,8 +660,8 @@ class TestCustomInputs:
     """Tests for custom initial conditions and parameters."""
 
     def test_custom_initial_conditions_used(self):
-        from indpensim.api import simulate_batch
-        from indpensim.core.types import InitialConditions
+        from penicillin_gym.sim.api import simulate_batch
+        from penicillin_gym.sim.core.types import InitialConditions
 
         custom_x0 = InitialConditions(S=5.0)
         result = simulate_batch(
@@ -671,8 +671,8 @@ class TestCustomInputs:
         assert float(result.data.S.y[0]) == pytest.approx(5.0, rel=0.01)
 
     def test_custom_parameters_used(self):
-        from indpensim.api import simulate_batch
-        from indpensim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.api import simulate_batch
+        from penicillin_gym.sim.core.parameters import create_default_parameters
 
         custom_params = create_default_parameters()
         result = simulate_batch(
@@ -686,7 +686,7 @@ class TestParameterVariation:
     """Tests for create_parameters_with_variation()."""
 
     def test_different_keys_give_different_params(self):
-        from indpensim.core.parameters import create_parameters_with_variation
+        from penicillin_gym.sim.core.parameters import create_parameters_with_variation
 
         key1 = jr.PRNGKey(0)
         key2 = jr.PRNGKey(1)
@@ -695,13 +695,13 @@ class TestParameterVariation:
         assert not bool(jnp.allclose(p1.to_array(), p2.to_array()))
 
     def test_variation_array_length(self):
-        from indpensim.core.parameters import create_parameters_with_variation
+        from penicillin_gym.sim.core.parameters import create_parameters_with_variation
 
         p, *_ = create_parameters_with_variation(jr.PRNGKey(42), 0.41, 0.041)
         assert len(p.to_array()) == 104
 
     def test_variation_within_bounds(self):
-        from indpensim.core.parameters import (
+        from penicillin_gym.sim.core.parameters import (
             create_parameters_with_variation,
             create_default_parameters,
         )
@@ -716,13 +716,13 @@ class TestParameterValidation:
     """Validation checks for physical parameter bounds."""
 
     def test_model_parameters_validate_accepts_defaults(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters()
         validate_parameters(params)
 
     def test_model_parameters_validate_rejects_negative_growth_rate(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(mu_p=-0.01)
         with pytest.raises(ValueError, match="mu_p"):
@@ -733,7 +733,7 @@ class TestPhysicsInvariants:
     """Physics invariant checks and round-trip serialization."""
 
     def test_simulation_state_round_trip(self):
-        from indpensim.core.types import InitialConditions, SimulationState
+        from penicillin_gym.sim.core.types import InitialConditions, SimulationState
 
         x0 = InitialConditions()
         state = SimulationState.from_initial_conditions(x0)
@@ -743,7 +743,7 @@ class TestPhysicsInvariants:
 
     def test_state_fields_round_trip_by_name(self):
         """T3: every named field survives from_array(to_array(state)) unchanged."""
-        from indpensim.core.types import InitialConditions, SimulationState, _STATE_FIELDS
+        from penicillin_gym.sim.core.types import InitialConditions, SimulationState, _STATE_FIELDS
 
         state = SimulationState.from_initial_conditions(InitialConditions())
         arr = state.to_array()
@@ -766,7 +766,7 @@ class TestPhysicsInvariants:
                 idx += 1
 
     def test_states_in_physical_range(self):
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=50.0, seed=42)
         pH_vals = result.data.pH.y
@@ -782,7 +782,7 @@ class TestPHChannel:
     """T1: pH channel contains actual pH values (not H+ concentration) after C8 fix."""
 
     def test_ph_in_valid_range(self):
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=10.0, seed=42)
         ph_vals = result.data.pH.y
@@ -791,7 +791,7 @@ class TestPHChannel:
 
     def test_ph_not_h_plus(self):
         """pH values should be in [2, 12], not H+ concentration (~1e-6 to 1e-8)."""
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=10.0, seed=42)
         ph_vals = result.data.pH.y
@@ -804,7 +804,7 @@ class TestComputeOurCer:
     """T6: compute_our_cer edge cases including denominator guard."""
 
     def test_normal_values(self):
-        from indpensim.simulation import compute_our_cer
+        from penicillin_gym.sim.simulation import compute_our_cer
 
         OUR, CER = compute_our_cer(100.0, 0.20, 1.0)
         assert float(OUR) > 0
@@ -812,7 +812,7 @@ class TestComputeOurCer:
 
     def test_denominator_guard_high_o2(self):
         """P2: denominator guard prevents negative OUR when O2 near 1."""
-        from indpensim.simulation import compute_our_cer
+        from penicillin_gym.sim.simulation import compute_our_cer
         import jax.numpy as jnp
 
         OUR, CER = compute_our_cer(100.0, 0.98, 1.0)
@@ -821,7 +821,7 @@ class TestComputeOurCer:
 
     def test_denominator_guard_high_co2(self):
         """P2: denominator guard prevents divide-by-zero when CO2outgas near 100."""
-        from indpensim.simulation import compute_our_cer
+        from penicillin_gym.sim.simulation import compute_our_cer
         import jax.numpy as jnp
 
         OUR, CER = compute_our_cer(100.0, 0.18, 80.0)
@@ -829,7 +829,7 @@ class TestComputeOurCer:
         assert not bool(jnp.isnan(CER)), "CER should not be NaN at high CO2"
 
     def test_zero_flow_returns_zero(self):
-        from indpensim.simulation import compute_our_cer
+        from penicillin_gym.sim.simulation import compute_our_cer
 
         OUR, CER = compute_our_cer(0.0, 0.20, 1.0)
         assert float(OUR) == 0.0
@@ -840,56 +840,56 @@ class TestParameterValidationExtended:
     """T7: Extended parameter validation bounds from C10."""
 
     def test_yield_coefficient_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(Y_sX=-1.0)
         with pytest.raises(ValueError, match="Y_sX"):
             validate_parameters(params)
 
     def test_yield_o2_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(Y_O2_X=-1.0)
         with pytest.raises(ValueError, match="Y_O2_X"):
             validate_parameters(params)
 
     def test_epsilon_out_of_range_raises(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(epsilon=1.5)
         with pytest.raises(ValueError, match="epsilon"):
             validate_parameters(params)
 
     def test_epsilon_zero_raises(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(epsilon=0.0)
         with pytest.raises(ValueError, match="epsilon"):
             validate_parameters(params)
 
     def test_alpha_kla_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(alpha_kla=-5.0)
         with pytest.raises(ValueError, match="alpha_kla"):
             validate_parameters(params)
 
     def test_morphological_rate_zero_raises(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(mu_diff=0.0)
         with pytest.raises(ValueError, match="mu_diff"):
             validate_parameters(params)
 
     def test_maintenance_negative_raises(self):
-        from indpensim.core.parameters import ModelParameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import ModelParameters, validate_parameters
 
         params = ModelParameters(m_s=-0.1)
         with pytest.raises(ValueError, match="m_s"):
             validate_parameters(params)
 
     def test_default_parameters_pass_extended_validation(self):
-        from indpensim.core.parameters import create_default_parameters, validate_parameters
+        from penicillin_gym.sim.core.parameters import create_default_parameters, validate_parameters
 
         params = create_default_parameters()
         validate_parameters(params)  # Must not raise

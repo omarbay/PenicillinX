@@ -14,9 +14,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from orchestrator.env import FermentationEnv
-from orchestrator.schemas import Action, Observation
-from orchestrator.services.base import BaseService
+from penicillin_gym.env.gym import FermentationEnv
+from penicillin_gym.env.schemas import Action, Observation
+from penicillin_gym.env._base import BaseService
 
 
 class HarvestService(BaseService):

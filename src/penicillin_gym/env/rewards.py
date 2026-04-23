@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Optional, Protocol
 
-from orchestrator.schemas import Action, Observation, RewardInfo
+from penicillin_gym.env.schemas import Action, Observation, RewardInfo
 
 
 class RewardFn(Protocol):

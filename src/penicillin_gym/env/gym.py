@@ -18,7 +18,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-from indpensim.api import (
+from penicillin_gym.sim.api import (
     SimulationConfig,
     BatchResult,
     StepperState,
@@ -30,9 +30,9 @@ from indpensim.api import (
     get_recipe_defaults,
     set_recipe_overrides,
 )
-from indpensim.core.types import ControlInputs
-from orchestrator.schemas import Action, Observation, RewardInfo, ACTION_SPACE_INFO
-from orchestrator.rewards import RewardFn, no_reward
+from penicillin_gym.sim.core.types import ControlInputs
+from penicillin_gym.env.schemas import Action, Observation, RewardInfo, ACTION_SPACE_INFO
+from penicillin_gym.env.rewards import RewardFn, no_reward
 
 # Maps Action field names to SBC recipe keys for setpoint mode feed overrides
 _SETPOINT_FEED_MAP = {

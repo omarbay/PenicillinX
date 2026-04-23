@@ -3,9 +3,9 @@
 import pytest
 from unittest.mock import patch
 
-from orchestrator.env import FermentationEnv
-from orchestrator.schemas import Action, Observation, RewardInfo
-from orchestrator.rewards import no_reward, penicillin_yield_reward
+from penicillin_gym.env.gym import FermentationEnv
+from penicillin_gym.env.schemas import Action, Observation, RewardInfo
+from penicillin_gym.env.rewards import no_reward, penicillin_yield_reward
 
 
 @pytest.fixture
@@ -274,7 +274,7 @@ class TestMuXDeclineProtection:
     def test_long_run_no_nan(self):
         """Running 300 steps without NaN verifies muX decline protection is active."""
         import jax.numpy as jnp
-        from indpensim.api import simulate_batch
+        from penicillin_gym.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=60.0, seed=42)
         assert not bool(jnp.isnan(result.data.P.y).any()), "NaN in penicillin (muX decline protection may be broken)"
@@ -282,7 +282,7 @@ class TestMuXDeclineProtection:
 
     def test_constants_consistency(self):
         """MUX threshold constants must be self-consistent."""
-        from indpensim.constants import (
+        from penicillin_gym.sim.constants import (
             MUX_HISTORY_LENGTH,
             MUX_REDUCTION_STEP_THRESHOLD,
             MUX_DECLINING_COUNT_THRESHOLD,
@@ -297,8 +297,8 @@ class TestPenicillinRewardEdgeCases:
     """T5: penicillin_yield_reward edge cases."""
 
     def test_decreasing_penicillin_gives_negative_reward(self):
-        from orchestrator.rewards import penicillin_yield_reward
-        from orchestrator.schemas import Observation
+        from penicillin_gym.env.rewards import penicillin_yield_reward
+        from penicillin_gym.env.schemas import Observation
 
         def _make_obs(p):
             return Observation(
@@ -317,8 +317,8 @@ class TestPenicillinRewardEdgeCases:
         assert reward.components["delta_P"] < 0.0
 
     def test_zero_delta_gives_zero_reward(self):
-        from orchestrator.rewards import penicillin_yield_reward
-        from orchestrator.schemas import Observation
+        from penicillin_gym.env.rewards import penicillin_yield_reward
+        from penicillin_gym.env.schemas import Observation
 
         def _make_obs(p):
             return Observation(

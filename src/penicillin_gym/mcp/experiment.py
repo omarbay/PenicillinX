@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import statistics
 
-from indpensim.api import simulate_multiple_batches
-from orchestrator.tools._server import mcp
+from penicillin_gym.sim.api import simulate_multiple_batches
+from penicillin_gym.mcp._server import mcp
 
 
 @mcp.tool()

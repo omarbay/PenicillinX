@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from orchestrator.schemas import Observation
+from penicillin_gym.env.schemas import Observation
 from orchestrator.services import (
     # analytics
     classify_phase,
@@ -300,7 +300,7 @@ class TestFormatting:
         )
 
     def test_step_result_no_delta(self):
-        from orchestrator.schemas import RewardInfo
+        from penicillin_gym.env.schemas import RewardInfo
         obs = self._make_obs()
         reward = RewardInfo(total=1.0, components={"yield": 1.0})
         result = step_result(obs, reward, done=False, info={"step": 50})
@@ -310,7 +310,7 @@ class TestFormatting:
         assert "delta" not in result
 
     def test_step_result_with_delta(self):
-        from orchestrator.schemas import RewardInfo
+        from penicillin_gym.env.schemas import RewardInfo
         obs1 = self._make_obs(t=10.0, pen=1.0)
         obs2 = self._make_obs(t=12.0, pen=1.5)
         reward = RewardInfo(total=0.5, components={})
@@ -324,8 +324,8 @@ class TestFormatting:
 
 class TestDrainService:
     def test_drain_reactor(self):
-        from orchestrator.env import FermentationEnv
-        from orchestrator.schemas import Action
+        from penicillin_gym.env.gym import FermentationEnv
+        from penicillin_gym.env.schemas import Action
 
         env = FermentationEnv(seed=42)
         env.reset()

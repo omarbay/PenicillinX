@@ -23,7 +23,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-from indpensim.core.types import (
+from penicillin_gym.sim.core.types import (
     InitialConditions,
     ControlFlags,
     SimulationState,
@@ -31,22 +31,22 @@ from indpensim.core.types import (
     BatchData,
     BatchStatistics,
 )
-from indpensim.core.parameters import (
+from penicillin_gym.sim.core.parameters import (
     ModelParameters,
     create_default_parameters,
     create_randomized_initial_conditions,
     create_parameters_with_variation,
 )
-from indpensim.disturbances.generator import (
+from penicillin_gym.sim.disturbances.generator import (
     DisturbanceArrays,
     generate_disturbances_simple,
     create_zero_disturbances,
 )
-from indpensim.core.solver import solve_step
-from indpensim.core.chemistry import pH_H_to_pH
-from indpensim.control.pid import pid_controller
-from indpensim.control.sbc import get_sbc_inputs
-from indpensim.control.faults import (
+from penicillin_gym.sim.core.solver import solve_step
+from penicillin_gym.sim.core.chemistry import pH_H_to_pH
+from penicillin_gym.sim.control.pid import pid_controller
+from penicillin_gym.sim.control.sbc import get_sbc_inputs
+from penicillin_gym.sim.control.faults import (
     FaultApplicationResult,
     apply_faults,
     apply_custom_faults,
@@ -56,7 +56,7 @@ from indpensim.control.faults import (
     clear_custom_fault,
     get_fault_info,
 )
-from indpensim.constants import (
+from penicillin_gym.sim.constants import (
     ODE_SUBSTEPS,
     PH_DEADBAND,
     PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD,
@@ -74,7 +74,7 @@ from indpensim.constants import (
     ODE_ATOL,
 )
 import numpy as np
-from indpensim.simulation import (
+from penicillin_gym.sim.simulation import (
     indpensim,
     compute_batch_statistics,
     prepare_scan_inputs,
@@ -1393,7 +1393,7 @@ def _stepper_obs_dict_with_inputs(
 
 def _history_to_batch_data(stepper: StepperState) -> BatchData:
     """Convert stepper history list to BatchData for BatchResult."""
-    from indpensim.core.types import Channel
+    from penicillin_gym.sim.core.types import Channel
 
     hist = stepper.history
     N = len(hist)

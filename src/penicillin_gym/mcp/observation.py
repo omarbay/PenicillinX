@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import List, Optional
 
 from orchestrator.services import cumulative_harvested_kg, in_reactor_kg, hours_to_steps
-from orchestrator.tools._server import mcp, sessions
-from orchestrator.tools._helpers import with_session
+from penicillin_gym.mcp._server import mcp, sessions
+from penicillin_gym.mcp._helpers import with_session
 
 
 @mcp.tool()
@@ -44,7 +44,7 @@ def observe_batch(session_id: str, _env=None) -> dict:
     }
 
     # Fault transparency: warn if any faults are overriding setpoints
-    from indpensim.control.faults import get_fault_info as _info
+    from penicillin_gym.sim.control.faults import get_fault_info as _info
     fault_info = _info(
         k=stepper.k,
         matlab_fault_type=stepper.ctrl_flags.Faults,
@@ -252,7 +252,7 @@ def get_recipe(session_id: str, at_hour: Optional[float] = None, _env=None) -> d
     else:
         step = obs.step
 
-    from indpensim.control.sbc import get_sbc_inputs
+    from penicillin_gym.sim.control.sbc import get_sbc_inputs
     recipe = get_sbc_inputs(step)
 
     return {

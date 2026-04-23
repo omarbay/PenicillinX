@@ -16,7 +16,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jax import Array
 
-from indpensim.constants import PID_TI_MIN_THRESHOLD, PID_TD_MIN_THRESHOLD, PID_H_MIN_THRESHOLD
+from penicillin_gym.sim.constants import PID_TI_MIN_THRESHOLD, PID_TD_MIN_THRESHOLD, PID_H_MIN_THRESHOLD
 
 
 def pid_controller(

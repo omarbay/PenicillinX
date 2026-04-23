@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from indpensim.analytics.pls import _paa_bands, load_pls_coefficients, _savgol_filter, _savgol_diff, pls_step
+from penicillin_gym.sim.sensors.pls import _paa_bands, load_pls_coefficients, _savgol_filter, _savgol_diff, pls_step
 
 
 class TestPaaBands:
@@ -56,7 +56,7 @@ class TestSavgolFilter:
     def test_matches_scipy_on_reference_spectrum(self):
         """Real-world test: the actual Raman reference spectrum."""
         import scipy.signal as sps
-        from indpensim.analytics.raman import load_reference_spectrum
+        from penicillin_gym.sim.sensors.raman import load_reference_spectrum
         x = load_reference_spectrum()
         ours   = np.asarray(_savgol_filter(x))
         theirs = sps.savgol_filter(np.asarray(x), window_length=5, polyorder=2, mode="interp")
@@ -136,7 +136,7 @@ class TestPlsStep:
 
     def test_produces_finite_output_on_raman_step(self):
         """End-to-end: a synthetic Raman spectrum must yield a finite PAA_pred."""
-        from indpensim.analytics.raman import raman_step_noise_free
+        from penicillin_gym.sim.sensors.raman import raman_step_noise_free
         spec = raman_step_noise_free(
             P=5.0, X=30.0, viscosity=50.0, S=0.5, PAA=1200.0, k=200, h=0.2, T=230.0,
         )

@@ -12,15 +12,15 @@ Example:
 # Tests that need x64 enable it themselves before importing.
 import jax
 
-from indpensim.api import simulate_batch, BatchResult
-from indpensim.core.types import (
+from penicillin_gym.sim.api import simulate_batch, BatchResult
+from penicillin_gym.sim.core.types import (
     InitialConditions,
     ControlFlags,
     SimulationState,
     ControlInputs,
     BatchData,
 )
-from indpensim.core.parameters import ModelParameters, create_default_parameters
+from penicillin_gym.sim.core.parameters import ModelParameters, create_default_parameters
 
 __version__ = "0.1.0"
 __all__ = [

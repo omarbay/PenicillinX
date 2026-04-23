@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import uuid
 
-from orchestrator.tools._server import sessions, _snapshots
-from orchestrator.tools.lifecycle import start_batch
-from orchestrator.tools.control import advance_time
-from orchestrator.tools.observation import observe_batch
-from orchestrator.tools.recipe import set_recipe
-from orchestrator.tools.snapshots import snapshot, restore
+from penicillin_gym.mcp._server import sessions, _snapshots
+from penicillin_gym.mcp.lifecycle import start_batch
+from penicillin_gym.mcp.control import advance_time
+from penicillin_gym.mcp.observation import observe_batch
+from penicillin_gym.mcp.recipe import set_recipe
+from penicillin_gym.mcp.snapshots import snapshot, restore
 
 
 def _cleanup_session(session_id: str) -> None:

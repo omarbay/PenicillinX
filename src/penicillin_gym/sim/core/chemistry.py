@@ -11,7 +11,7 @@ All functions are designed to be called inside jax.jit / jax.vmap.
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from indpensim.constants import (
+from penicillin_gym.sim.constants import (
     KW_WATER,
     PH_UNDERFLOW_MIN,
     VISCOSITY_THRESHOLD,

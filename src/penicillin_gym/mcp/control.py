@@ -5,10 +5,10 @@ from __future__ import annotations
 from typing import Optional
 
 from orchestrator.services import resolve_step_count, drain_reactor
-from orchestrator.schemas import Action
-from orchestrator.services.formatting import step_result
-from orchestrator.tools._server import mcp, sessions
-from orchestrator.tools._helpers import build_setpoint_action, with_session
+from penicillin_gym.env.schemas import Action
+from penicillin_gym.mcp.formatting import step_result
+from penicillin_gym.mcp._server import mcp, sessions
+from penicillin_gym.mcp._helpers import build_setpoint_action, with_session
 
 
 @mcp.tool()

@@ -11,9 +11,9 @@ import time
 import uuid
 from typing import Callable, Dict, List, Optional
 
-from indpensim.api import SimulationConfig
-from orchestrator.env import FermentationEnv
-from orchestrator.rewards import RewardFn
+from penicillin_gym.sim.api import SimulationConfig
+from penicillin_gym.env.gym import FermentationEnv
+from penicillin_gym.env.rewards import RewardFn
 
 
 class SessionManager:

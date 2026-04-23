@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Optional
 
 from orchestrator.services import hours_to_steps, STEP_HOURS
-from orchestrator.tools._server import mcp, sessions
-from orchestrator.tools._helpers import with_session
-from indpensim.control.faults import ALLOWED_FAULT_VARIABLES
+from penicillin_gym.mcp._server import mcp, sessions
+from penicillin_gym.mcp._helpers import with_session
+from penicillin_gym.sim.control.faults import ALLOWED_FAULT_VARIABLES
 
 
 @mcp.tool()
@@ -103,7 +103,7 @@ def inject_fault(
     if ramp_hours is not None:
         ramp_steps = max(1, int(ramp_hours / h))
 
-    from indpensim.control.faults import inject_custom_fault as _inject
+    from penicillin_gym.sim.control.faults import inject_custom_fault as _inject
     fault = _inject(
         stepper.custom_faults,
         fault_type=fault_type,
@@ -186,7 +186,7 @@ def clear_fault(
     """
     stepper = _env._stepper
 
-    from indpensim.control.faults import clear_custom_fault as _clear
+    from penicillin_gym.sim.control.faults import clear_custom_fault as _clear
     removed = _clear(stepper.custom_faults, fault_id=fault_id, variable=variable)
 
     # Log event
@@ -245,7 +245,7 @@ def get_faults(session_id: str, _env=None) -> dict:
     """
     stepper = _env._stepper
 
-    from indpensim.control.faults import get_fault_info as _info
+    from penicillin_gym.sim.control.faults import get_fault_info as _info
     return _info(
         k=stepper.k,
         matlab_fault_type=stepper.ctrl_flags.Faults,

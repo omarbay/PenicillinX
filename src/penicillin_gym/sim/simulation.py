@@ -16,7 +16,7 @@ import jax.random as jr
 import equinox as eqx
 from jaxtyping import Array, Float
 
-from indpensim.core.types import (
+from penicillin_gym.sim.core.types import (
     InitialConditions,
     ControlFlags,
     SimulationState,
@@ -27,14 +27,14 @@ from indpensim.core.types import (
     StateIndex,
     ControlOutputIndex,
 )
-from indpensim.core.parameters import ModelParameters
-from indpensim.core.solver import solve_step
-from indpensim.core.chemistry import pH_H_to_pH
-from indpensim.disturbances.generator import DisturbanceArrays
-from indpensim.control.pid import pid_controller
-from indpensim.control.sbc import get_sbc_inputs, get_setpoint_from_recipe, DEFAULT_RECIPES
-from indpensim.control.faults import apply_faults
-from indpensim.constants import (
+from penicillin_gym.sim.core.parameters import ModelParameters
+from penicillin_gym.sim.core.solver import solve_step
+from penicillin_gym.sim.core.chemistry import pH_H_to_pH
+from penicillin_gym.sim.disturbances.generator import DisturbanceArrays
+from penicillin_gym.sim.control.pid import pid_controller
+from penicillin_gym.sim.control.sbc import get_sbc_inputs, get_setpoint_from_recipe, DEFAULT_RECIPES
+from penicillin_gym.sim.control.faults import apply_faults
+from penicillin_gym.sim.constants import (
     ODE_SUBSTEPS,
     PH_DEADBAND,
     PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD,
@@ -65,8 +65,8 @@ from indpensim.constants import (
     DEFAULT_RPM,
     DEFAULT_VISCOSITY,
 )
-from indpensim.analytics.raman import raman_step, WAVENUMBER_MAX
-from indpensim.analytics.pls import pls_step
+from penicillin_gym.sim.sensors.raman import raman_step, WAVENUMBER_MAX
+from penicillin_gym.sim.sensors.pls import pls_step
 
 
 # ============================================================
@@ -105,7 +105,7 @@ def precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
     Returns boolean active arrays and value arrays for Fg, pressure, Fs, Fb, Fc,
     plus T_error and pH_error arrays, and a combined fault_flag.
     """
-    from indpensim.control.faults import _FAULT_WINDOWS
+    from penicillin_gym.sim.control.faults import _FAULT_WINDOWS
 
     names = ["Fg", "pressure", "Fs", "Fb", "Fc"]
     active = {n: np.zeros(N, dtype=bool) for n in names}

@@ -18,17 +18,17 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
-from indpensim.core.types import (
+from penicillin_gym.sim.core.types import (
     InitialConditions,
     SimulationState,
     ControlInputs,
     ControlFlags,
     BatchData,
 )
-from indpensim.core.parameters import ModelParameters
-from indpensim.core.ode import compute_derivatives
-from indpensim.disturbances.generator import DisturbanceArrays
-from indpensim.simulation import indpensim
+from penicillin_gym.sim.core.parameters import ModelParameters
+from penicillin_gym.sim.core.ode import compute_derivatives
+from penicillin_gym.sim.disturbances.generator import DisturbanceArrays
+from penicillin_gym.sim.simulation import indpensim
 
 
 # ---------------------------------------------------------------------------

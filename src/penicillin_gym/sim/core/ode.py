@@ -24,14 +24,14 @@ from __future__ import annotations
 import jax.numpy as jnp
 from jaxtyping import Array, Float
 
-from indpensim.core.types import SimulationState, ControlInputs
-from indpensim.core.parameters import ModelParameters
-from indpensim.core.chemistry import (
+from penicillin_gym.sim.core.types import SimulationState, ControlInputs
+from penicillin_gym.sim.core.parameters import ModelParameters
+from penicillin_gym.sim.core.chemistry import (
     pH_H_to_pH,
     clamp_viscosity,
     sphere_volume,
 )
-from indpensim.constants import (
+from penicillin_gym.sim.constants import (
     BROTH_BASE_DENSITY_KG_M3,
     GRAVITY,
     PRESSURE_PA_TO_BAR,

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from orchestrator.tools._server import mcp
-from orchestrator.tools._helpers import with_session
+from penicillin_gym.mcp._server import mcp
+from penicillin_gym.mcp._helpers import with_session
 
 
 @mcp.tool()
@@ -102,7 +102,7 @@ def set_recipe(
     stepper = env._stepper
 
     # Warn if any overridden variables are affected by active faults
-    from indpensim.control.faults import get_fault_info as _info
+    from penicillin_gym.sim.control.faults import get_fault_info as _info
     fault_info = _info(stepper.k, stepper.ctrl_flags.Faults, stepper.custom_faults)
     ineffective = [var for var in new_overrides if var in fault_info["affected_variables"]]
 

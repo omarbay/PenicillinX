@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from orchestrator.schemas import Observation
+from penicillin_gym.env.schemas import Observation
 
 
 def step_result(

@@ -13,7 +13,7 @@ class TestZeroDisturbances:
 
     @pytest.fixture(autouse=True)
     def _import(self):
-        from indpensim.disturbances.generator import (
+        from penicillin_gym.sim.disturbances.generator import (
             DisturbanceArrays,
             create_zero_disturbances,
         )
@@ -46,7 +46,7 @@ class TestGenerateDisturbances:
 
     @pytest.fixture(autouse=True)
     def _import(self):
-        from indpensim.disturbances.generator import (
+        from penicillin_gym.sim.disturbances.generator import (
             DisturbanceArrays,
             generate_disturbances,
         )

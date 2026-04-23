@@ -19,14 +19,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import jax.random as jr
 import matplotlib.pyplot as plt
 import numpy as np
-from indpensim.api import simulate_multiple_batches
-from indpensim.simulation import indpensim
-from indpensim.core.types import ControlFlags
-from indpensim.core.parameters import (
+from penicillin_gym.sim.api import simulate_multiple_batches
+from penicillin_gym.sim.simulation import indpensim
+from penicillin_gym.sim.core.types import ControlFlags
+from penicillin_gym.sim.core.parameters import (
     create_randomized_initial_conditions,
     create_parameters_with_variation,
 )
-from indpensim.disturbances.generator import generate_disturbances_simple
+from penicillin_gym.sim.disturbances.generator import generate_disturbances_simple
 
 
 BATCH_LENGTH = 230.0

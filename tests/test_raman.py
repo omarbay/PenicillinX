@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from indpensim.analytics.raman import _baseline, _gaussian_peak, WAVENUMBER_MAX
+from penicillin_gym.sim.sensors.raman import _baseline, _gaussian_peak, WAVENUMBER_MAX
 
 
 class TestBaseline:
@@ -51,7 +51,7 @@ class TestGaussianPeak:
         assert peak[-1] < 1e-10
 
 
-from indpensim.analytics.raman import (
+from penicillin_gym.sim.sensors.raman import (
     load_reference_spectrum,
     raman_step_noise_free,
     _smooth_matlab,
