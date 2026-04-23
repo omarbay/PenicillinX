@@ -1,50 +1,27 @@
-"""IndPenSim - Industrial Penicillin Simulation in Python/JAX.
+"""penicillin_gym.sim — Pure JAX bioreactor simulator.
 
-A faithful port of the MATLAB IndPenSim V2.01 bioreactor simulator.
+Zero imports from env/ or mcp/. Standalone-usable for non-RL consumers.
 
-Example:
-    >>> from indpensim import simulate_batch
-    >>> result = simulate_batch(batch_length=230.0, seed=42)
-    >>> print(f"Final P: {result.data.P.y[-1]:.2f} g/L")
+Public surface: simulate_batch, BatchResult, SimulationConfig, create_stepper,
+step_simulation (see sim.api for full list).
 """
 
-# float32 by default -- sufficient for 3% oracle tolerance.
-# Tests that need x64 enable it themselves before importing.
-import jax
-
-from penicillin_gym.sim.api import simulate_batch, BatchResult
-from penicillin_gym.sim.core.types import (
-    InitialConditions,
-    ControlFlags,
-    SimulationState,
-    ControlInputs,
-    BatchData,
+from penicillin_gym.sim.api import (
+    simulate_batch,
+    BatchResult,
+    SimulationConfig,
+    create_stepper,
+    step_simulation,
+    run_batch,
+    simulate_multiple_batches,
 )
-from penicillin_gym.sim.core.parameters import ModelParameters, create_default_parameters
 
-__version__ = "0.1.0"
 __all__ = [
-    # Main API
     "simulate_batch",
     "BatchResult",
-    # Types
-    "InitialConditions",
-    "ControlFlags",
-    "SimulationState",
-    "ControlInputs",
-    "BatchData",
-    # Parameters
-    "ModelParameters",
-    "create_default_parameters",
-    # Configuration
-    "verify_jax_config",
+    "SimulationConfig",
+    "create_stepper",
+    "step_simulation",
+    "run_batch",
+    "simulate_multiple_batches",
 ]
-
-
-def verify_jax_config() -> bool:
-    """Verify JAX is configured correctly for IndPenSim.
-    
-    Returns:
-        True if x64 precision is enabled, False otherwise.
-    """
-    return jax.config.jax_enable_x64
