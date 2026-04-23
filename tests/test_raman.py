@@ -77,8 +77,8 @@ class TestReferenceSpectrum:
         """Loader must return bit-identical contents to the .npy fixture."""
         from pathlib import Path
         ref = np.asarray(load_reference_spectrum())
-        disk = np.load(Path(__file__).parents[1] / "indpensim" / "analytics"
-                       / "data" / "reference_spectra.npy")
+        disk = np.load(Path(__file__).parents[1] / "src" / "penicillin_gym"
+                       / "sim" / "sensors" / "data" / "reference_spectra.npy")
         np.testing.assert_array_equal(ref, disk)
 
 

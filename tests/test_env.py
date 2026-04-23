@@ -193,21 +193,21 @@ class TestDeterminism:
 class TestSolverFailurePath:
     def test_solver_exception_sets_done(self, fresh_env):
         """RuntimeError from step_simulation → done=True without crashing."""
-        with patch("orchestrator.env.step_simulation", side_effect=RuntimeError("ODE diverged")):
+        with patch("penicillin_gym.env.gym.step_simulation", side_effect=RuntimeError("ODE diverged")):
             obs, reward, done, info = fresh_env.step()
         assert done is True
         assert fresh_env.done is True
 
     def test_solver_value_error_sets_done(self, fresh_env):
         """ValueError from step_simulation (JAX wraps solver failures in ValueError) → done=True."""
-        with patch("orchestrator.env.step_simulation", side_effect=ValueError("negative volume")):
+        with patch("penicillin_gym.env.gym.step_simulation", side_effect=ValueError("negative volume")):
             obs, reward, done, info = fresh_env.step()
         assert done is True
         assert fresh_env.done is True
 
     def test_done_env_returns_without_advancing(self, fresh_env):
         """After done=True, further step() calls return without advancing time."""
-        with patch("orchestrator.env.step_simulation", side_effect=RuntimeError("fail")):
+        with patch("penicillin_gym.env.gym.step_simulation", side_effect=RuntimeError("fail")):
             fresh_env.step()
         obs_before = fresh_env.get_observation()
         obs_after, _, _, _ = fresh_env.step()

@@ -36,8 +36,8 @@ class TestPlsCoefficients:
 
     def test_matches_fixture_on_disk(self):
         b_loaded = np.asarray(load_pls_coefficients())
-        disk = np.load(Path(__file__).parents[1] / "indpensim" / "analytics"
-                       / "data" / "paa_pls_coeffs.npy")
+        disk = np.load(Path(__file__).parents[1] / "src" / "penicillin_gym"
+                       / "sim" / "sensors" / "data" / "paa_pls_coeffs.npy")
         np.testing.assert_array_equal(b_loaded, disk)
 
 
