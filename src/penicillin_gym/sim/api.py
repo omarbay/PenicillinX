@@ -82,6 +82,8 @@ from penicillin_gym.sim.simulation import (
     run_scan_batched,
     assemble_batch_data,
 )
+from penicillin_gym.sim.sensors.pls import pls_step_filtered
+from penicillin_gym.sim.control.paa_pi import compute_fpaa, resolve_paa_config
 
 
 @dataclass
@@ -1055,6 +1057,57 @@ def run_all_pid_controllers(
     return Fb, Fa, Fc, Fh
 
 
+def _step_raman_pipeline(stepper: "StepperState", k: int, paa_true_now: float = 0.0):
+    """Produce (paa_pred_now, new_raman_key, new_prev_raman_spec) for one step.
+
+    Mirrors the scan-path Raman pipeline at simulation.py:310-336. All gating
+    matches the scan path so step-by-step and scan paths produce equivalent
+    PAA_pred trajectories under identical seeds.
+
+    When raman_enabled=False, returns (paa_true_now, None, None) — the
+    predicted PV degenerates to the current true value, keeping
+    error_source="predicted" well-defined for non-Raman runs.
+    """
+    if not stepper.config.raman_enabled:
+        return paa_true_now, None, None
+
+    from penicillin_gym.sim.sensors.raman import raman_step
+
+    state = stepper.state
+    h = stepper.h
+    T = float(state.T)
+    P_val = float(state.P)
+    X_total = float(state.a0 + state.a1 + state.a3 + state.a4)
+    Visc = float(state.viscosity)
+    S_val = float(state.S)
+    PAA_val = float(state.PAA)
+
+    new_key, sub = jr.split(stepper.raman_key)
+
+    # Generate this step's spectrum, gated by i >= 10 (k >= 11).
+    spec_computed = raman_step(
+        sub, P=P_val, X=X_total, viscosity=Visc,
+        S=S_val, PAA=PAA_val, k=k, h=h, T=T,
+    )
+    i = k - 1
+    spec_now = jnp.where(
+        i >= 10,
+        spec_computed,
+        jnp.zeros(2200, dtype=jnp.float64),
+    )
+
+    # PLS uses prev_raman_spec (j = k-1 lag). pls_step_filtered handles the
+    # 3-point MA boundary internally (k > 20 → MA active).
+    paa_raw_active = pls_step_filtered(
+        stepper.prev_raman_spec,
+        prev_filtered=(stepper.PAA_pred_hist[0], stepper.PAA_pred_hist[1]),
+        k=k,
+    )
+    paa_pred_now = jnp.where(i >= 11, paa_raw_active, jnp.array(0.0))
+
+    return float(paa_pred_now), new_key, spec_now
+
+
 def step_simulation(
     stepper: StepperState,
     inputs: Optional[ControlInputs] = None,
@@ -1237,6 +1290,20 @@ def step_simulation(
     new_k = k + 1
     done = new_k > stepper.N
 
+    # Raman pipeline: mirrors scan path (simulation.py:310-336).
+    # Uses pre-ODE stepper state for spec generation (matching scan path).
+    # For raman_disabled, degenerates to the current true PAA value.
+    paa_pred_now, new_raman_key, new_prev_raman_spec = _step_raman_pipeline(
+        stepper, k, paa_true_now=float(new_state.PAA)
+    )
+
+    new_PAA_pred_hist = (
+        paa_pred_now,
+        stepper.PAA_pred_hist[0],
+        stepper.PAA_pred_hist[1],
+        stepper.PAA_pred_hist[2],
+    )
+
     # Build updated stepper
     new_stepper = StepperState(
         config=stepper.config,
@@ -1252,10 +1319,11 @@ def step_simulation(
         t=stepper.t,
         pH_H_hist=new_pH_H_hist,
         T_hist=new_T_hist,
-        PAA_pred_hist=stepper.PAA_pred_hist,    # overwritten in Task 8
-        PAA_true_hist=stepper.PAA_true_hist,    # overwritten in Task 8
-        raman_key=stepper.raman_key,            # overwritten in Task 7
-        prev_raman_spec=stepper.prev_raman_spec,# overwritten in Task 7
+        PAA_pred_hist=new_PAA_pred_hist,
+        PAA_true_hist=stepper.PAA_true_hist,    # rolled in Task 8
+        raman_key=new_raman_key if new_raman_key is not None else stepper.raman_key,
+        prev_raman_spec=(new_prev_raman_spec if new_prev_raman_spec is not None
+                         else stepper.prev_raman_spec),
         Fc_prev=Fc,
         Fh_prev=Fh,
         Fb_prev=Fb,
