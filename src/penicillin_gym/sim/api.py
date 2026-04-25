@@ -1057,12 +1057,20 @@ def run_all_pid_controllers(
     return Fb, Fa, Fc, Fh
 
 
-def _step_raman_pipeline(stepper: "StepperState", k: int, paa_true_now: float = 0.0):
+def _step_raman_pipeline(
+    stepper: "StepperState",
+    k: int,
+    state_for_spec: "SimulationState",
+    paa_true_now: float = 0.0,
+):
     """Produce (paa_pred_now, new_raman_key, new_prev_raman_spec) for one step.
 
     Mirrors the scan-path Raman pipeline at simulation.py:310-336. All gating
     matches the scan path so step-by-step and scan paths produce equivalent
     PAA_pred trajectories under identical seeds.
+
+    state_for_spec: the POST-ODE SimulationState used for spectrum generation,
+        matching scan-path behavior (simulation.py:317-321 uses new_state_arr).
 
     When raman_enabled=False, returns (paa_true_now, None, None) — the
     predicted PV degenerates to the current true value, keeping
@@ -1073,7 +1081,7 @@ def _step_raman_pipeline(stepper: "StepperState", k: int, paa_true_now: float = 
 
     from penicillin_gym.sim.sensors.raman import raman_step
 
-    state = stepper.state
+    state = state_for_spec  # POST-ODE — matches scan path
     h = stepper.h
     T = float(state.T)
     P_val = float(state.P)
@@ -1291,10 +1299,10 @@ def step_simulation(
     done = new_k > stepper.N
 
     # Raman pipeline: mirrors scan path (simulation.py:310-336).
-    # Uses pre-ODE stepper state for spec generation (matching scan path).
+    # Uses post-ODE state for spec generation (matches scan path simulation.py:317-321).
     # For raman_disabled, degenerates to the current true PAA value.
     paa_pred_now, new_raman_key, new_prev_raman_spec = _step_raman_pipeline(
-        stepper, k, paa_true_now=float(new_state.PAA)
+        stepper, k, state_for_spec=new_state, paa_true_now=float(new_state.PAA)
     )
 
     new_PAA_pred_hist = (
