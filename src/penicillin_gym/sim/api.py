@@ -1123,6 +1123,15 @@ def step_simulation(
     T_setpoint: Optional[float] = None,
     pH_setpoint: Optional[float] = None,
     feed_overrides: Optional[Dict[str, float]] = None,
+    *,
+    paa_setpoint: Optional[float] = None,
+    paa_kp: Optional[float] = None,
+    paa_ti: Optional[float] = None,
+    paa_td: Optional[float] = None,
+    paa_holdoff_h: Optional[float] = None,
+    paa_error_source: Optional[str] = None,
+    paa_d_source: Optional[str] = None,
+    paa_d_delay_steps: Optional[int] = None,
 ) -> StepperState:
     """Advance simulation by one timestep.
 
@@ -1141,6 +1150,23 @@ def step_simulation(
             {"Fs": 50.0, "Fg": 30.0}). Applied on top of SBC recipe
             when inputs is None. Valid keys: Fs, Fg, Foil, pressure,
             F_discharge, Fw, Fpaa.
+
+    Keyword-only PAA PI knobs (used when ``inputs is None``; ignored otherwise
+    because explicit ``inputs`` carry their own ``Fpaa``):
+        paa_setpoint: PAA concentration setpoint [mg/L]. Default
+            (None) → PAA_PI_SETPOINT (1250.0; Goldrick et al. 2019).
+        paa_kp: PI proportional gain. Default → PAA_PI_KP (0.12).
+        paa_ti: PI integral time [h]. Default → PAA_PI_TI (5.0).
+        paa_td: PI derivative time [h]. Default → PAA_PI_TD (0.0; PI mode).
+        paa_holdoff_h: Hours of pure SBC before the PI activates. Default
+            → PAA_PI_HOLDOFF_H (25.0). Use a smaller value (e.g. 10.0) to
+            reproduce the literal MATLAB IndPenSim trajectory.
+        paa_error_source: "predicted" (filtered Raman PV; default) or
+            "true" (ODE state; matches the MATLAB bug).
+        paa_d_source: "predicted" or "true". Source for the derivative term
+            (moot in default PI mode where td=0).
+        paa_d_delay_steps: 0 or 1 (default). 1 reproduces the MATLAB
+            one-step-stale derivative input.
 
     Returns:
         Updated StepperState (new object, old is not mutated).
@@ -1202,6 +1228,26 @@ def step_simulation(
             Fa = 0.0
             Fc = FLOW_MIN
             Fh = FLOW_MIN
+
+        # PAA PI controller (overrides SBC Fpaa once t_now >= holdoff_h).
+        # Uses pre-rolled history buffers — slot 0 is the most-recent
+        # filtered prediction / true PAA (i.e. from the previous step).
+        # See spec Section 5.4 (2026-04-25-paa-pi-port-design.md:340).
+        paa_config = resolve_paa_config(
+            setpoint=paa_setpoint, kp=paa_kp, ti=paa_ti, td=paa_td,
+            holdoff_h=paa_holdoff_h,
+            error_source=paa_error_source, d_source=paa_d_source,
+            d_delay_steps=paa_d_delay_steps,
+        )
+        Fpaa = compute_fpaa(
+            t_now=t_end, h=h,
+            fpaa_sbc=Fpaa,
+            fpaa_prev=(stepper.last_inputs.Fpaa
+                       if stepper.last_inputs is not None else Fpaa),
+            paa_pred_hist=stepper.PAA_pred_hist,
+            paa_true_hist=stepper.PAA_true_hist,
+            config=paa_config,
+        )
 
         # MATLAB faults (replicates _scan_core lines 225-231)
         Fg, pressure, Fs, Fb, Fc, T_error, pH_error, fault_occurred, _ = apply_faults(
@@ -1292,6 +1338,12 @@ def step_simulation(
 
     new_pH_H_hist = [new_pH_H, stepper.pH_H_hist[0], stepper.pH_H_hist[1]]
     new_T_hist = [new_T, stepper.T_hist[0], stepper.T_hist[1]]
+    new_PAA_true_hist = (
+        float(new_state.PAA),
+        stepper.PAA_true_hist[0],
+        stepper.PAA_true_hist[1],
+        stepper.PAA_true_hist[2],
+    )
     new_muX_hist = np.roll(muX_hist, -1)
     new_muX_hist[-1] = new_muX
 
@@ -1328,7 +1380,7 @@ def step_simulation(
         pH_H_hist=new_pH_H_hist,
         T_hist=new_T_hist,
         PAA_pred_hist=new_PAA_pred_hist,
-        PAA_true_hist=stepper.PAA_true_hist,    # rolled in Task 8
+        PAA_true_hist=new_PAA_true_hist,
         raman_key=new_raman_key if new_raman_key is not None else stepper.raman_key,
         prev_raman_spec=(new_prev_raman_spec if new_prev_raman_spec is not None
                          else stepper.prev_raman_spec),

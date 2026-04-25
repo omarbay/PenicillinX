@@ -81,3 +81,76 @@ class TestStepperRamanWiring:
         assert s.prev_raman_spec is None
         # PAA_pred_hist still rolls but with the degenerate PAA_true value.
         assert s.PAA_pred_hist[0] == pytest.approx(float(s.state.PAA), abs=1e-9)
+
+
+class TestStepSimulationPaaArgs:
+    """The 8 new optional args route into compute_fpaa as expected."""
+
+    def test_setpoint_override_propagates(self):
+        # Run two steppers past holdoff with different setpoints; the lower
+        # setpoint should produce smaller Fpaa eventually.
+        cfg = SimulationConfig(seed=7, raman_enabled=True, batch_length=30.0)
+        s_high = create_stepper(cfg)
+        s_low = create_stepper(cfg)
+        # Step both far enough to be past the default 25h holdoff.
+        for _ in range(int(28.0 / s_high.h)):
+            s_high = step_simulation(s_high, paa_setpoint=1500.0)
+            s_low = step_simulation(s_low, paa_setpoint=900.0)
+        # Higher setpoint demands more Fpaa to reach it (PV likely below both).
+        assert s_high.last_inputs.Fpaa >= s_low.last_inputs.Fpaa
+
+    def test_holdoff_override_activates_earlier(self):
+        cfg = SimulationConfig(seed=8, raman_enabled=True, batch_length=10.0)
+        s = create_stepper(cfg)
+        # Run for ~5h with holdoff=2.0 → PI should be active by step 26.
+        for _ in range(int(5.0 / s.h)):
+            s = step_simulation(s, paa_holdoff_h=2.0)
+        # Past holdoff: Fpaa is computed by the PI, which (for these conditions)
+        # generally differs from the SBC table value. Sanity: it's finite and clipped.
+        assert 0.0 <= float(s.last_inputs.Fpaa) <= 150.0
+
+    def test_default_holdoff_keeps_sbc_for_first_25h(self):
+        cfg = SimulationConfig(seed=9, raman_enabled=True, batch_length=10.0)
+        s = create_stepper(cfg)
+        # Step 5h. Default holdoff is 25h, so Fpaa must come from SBC.
+        from penicillin_gym.sim.control.sbc import get_fpaa_setpoint
+        for k in range(1, int(5.0 / s.h) + 1):
+            s = step_simulation(s)
+            expected = get_fpaa_setpoint(k)
+            # The PI must NOT have overridden SBC during holdoff.
+            assert float(s.last_inputs.Fpaa) == pytest.approx(expected, abs=1e-9)
+
+
+class TestStepSimulationPaaBuffers:
+    """History buffers roll correctly each step."""
+
+    def test_buffers_roll_each_step(self):
+        cfg = SimulationConfig(seed=11, raman_enabled=True, batch_length=10.0)
+        s = create_stepper(cfg)
+        # Before stepping, slot 0 == initial PAA.
+        prev_true_0 = s.PAA_true_hist[0]
+        s = step_simulation(s)
+        # Slot 0 should now be the new ODE state PAA, slot 1 should be old slot 0.
+        assert s.PAA_true_hist[0] == pytest.approx(float(s.state.PAA), abs=1e-9)
+        assert s.PAA_true_hist[1] == pytest.approx(prev_true_0, abs=1e-9)
+        # Likewise for pred buffer (filtered prediction, but slot 1 = old slot 0).
+        assert isinstance(s.PAA_pred_hist[0], float)
+        s2 = step_simulation(s)
+        assert s2.PAA_true_hist[1] == pytest.approx(s.PAA_true_hist[0], abs=1e-9)
+        assert s2.PAA_true_hist[2] == pytest.approx(s.PAA_true_hist[1], abs=1e-9)
+
+
+class TestStepSimulationPaaInputsBranch:
+    """The PAA PI is bypassed when the caller passes their own ControlInputs."""
+
+    def test_inputs_branch_unaffected(self):
+        from penicillin_gym.sim.core.types import ControlInputs
+        cfg = SimulationConfig(seed=12, raman_enabled=True, batch_length=30.0)
+        s = create_stepper(cfg)
+        # Run past holdoff to make sure even active PI is bypassed.
+        for _ in range(int(27.0 / s.h)):
+            s = step_simulation(s)
+        # Now pass explicit inputs with Fpaa=42.0; the PI must not override.
+        explicit = ControlInputs(Fpaa=42.0)
+        s = step_simulation(s, inputs=explicit)
+        assert float(s.last_inputs.Fpaa) == pytest.approx(42.0, abs=1e-9)
