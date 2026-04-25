@@ -210,3 +210,34 @@ class TestPaaRegressionFixtures:
             paa_holdoff_h=10.0,
             paa_error_source="true",
         )
+
+
+class TestOracleComparison:
+    """Hand-verified arithmetic check against MATLAB PAA control law.
+
+    Used when tests/oracle_data.mat does not have Raman_spec=2 (PI inactive
+    in the recorded oracle). Verifies a single PI step's arithmetic matches
+    MATLAB PIDSimple3.m given the same inputs.
+    """
+
+    def test_single_step_arithmetic_matches_matlab(self):
+        # Inputs chosen to exercise integral term (non-zero error history).
+        from penicillin_gym.sim.control.paa_pi import compute_fpaa, resolve_paa_config
+
+        cfg = resolve_paa_config(
+            setpoint=1200.0, kp=0.1, ti=0.5, td=0.0,
+            holdoff_h=10.0, error_source="true",
+            d_source="predicted", d_delay_steps=1,
+        )
+        # PV = 1100, prev_PV = 1080  ->  err = 100, prev_err = 120
+        out = compute_fpaa(
+            t_now=15.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=(1100.0, 1080.0, 1060.0, 1040.0),
+            paa_true_hist=(1100.0, 1080.0, 1060.0, 1040.0),
+            config=cfg,
+        )
+        # MATLAB PIDSimple3 with Td=0, integral on:
+        # u = u_prev + Kp * [(e - e_prev) + e * h / Ti]
+        #   = 5 + 0.1 * [(100 - 120) + 100 * 0.2 / 0.5]
+        #   = 5 + 0.1 * [-20 + 40] = 5 + 2 = 7.0
+        assert out == pytest.approx(7.0, abs=1e-9)
