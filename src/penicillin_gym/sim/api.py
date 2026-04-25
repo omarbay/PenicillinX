@@ -805,6 +805,15 @@ class StepperState:
     # PID state (mirrors scan carry)
     pH_H_hist: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     T_hist: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    # PAA history buffers (4 slots: k-1, k-2, k-3, k-4; slot 0 = most recent).
+    # Filled with x0.PAA at construction; rolled in step_simulation.
+    PAA_pred_hist: tuple = field(default_factory=lambda: (0.0, 0.0, 0.0, 0.0))
+    PAA_true_hist: tuple = field(default_factory=lambda: (0.0, 0.0, 0.0, 0.0))
+    # Raman pipeline state (mirrors scan-path carry in simulation.py).
+    # None when raman_enabled=False. raman_key is split each step; prev_raman_spec
+    # is the spectrum from k-1 (the PLS predictor uses prev_spec, MATLAB j=k-1 lag).
+    raman_key: Any = None              # jr.PRNGKey or None
+    prev_raman_spec: Any = None        # jnp.ndarray shape (2200,) or None
     Fc_prev: float = 1e-4
     Fh_prev: float = 1e-4
     Fb_prev: float = 0.0
@@ -921,6 +930,17 @@ def create_stepper(
     sim_state = SimulationState.from_initial_conditions(x0)
     pH_H_init = float(sim_state.pH_H)
     T_init = float(sim_state.T)
+    PAA_init = float(sim_state.PAA)  # NEW
+
+    # Raman state (only when raman_enabled). Mirrors simulation.py:375 — fold the
+    # 'RAMA' tag into the master key so stepper Raman is reproducible per seed
+    # and independent of pH/T PID streams.
+    if config.raman_enabled:
+        raman_key_init = jr.fold_in(jr.PRNGKey(int(config.seed)), 0x52414D41)  # 'RAMA'
+        prev_raman_spec_init = jnp.zeros(2200, dtype=jnp.float64)
+    else:
+        raman_key_init = None
+        prev_raman_spec_init = None
 
     stepper = StepperState(
         config=config,
@@ -936,6 +956,10 @@ def create_stepper(
         t=t,
         pH_H_hist=[pH_H_init, pH_H_init, pH_H_init],
         T_hist=[T_init, T_init, T_init],
+        PAA_pred_hist=(PAA_init, PAA_init, PAA_init, PAA_init),
+        PAA_true_hist=(PAA_init, PAA_init, PAA_init, PAA_init),
+        raman_key=raman_key_init,
+        prev_raman_spec=prev_raman_spec_init,
         Fc_prev=1e-4,
         Fh_prev=1e-4,
         Fb_prev=0.0,
@@ -1228,6 +1252,10 @@ def step_simulation(
         t=stepper.t,
         pH_H_hist=new_pH_H_hist,
         T_hist=new_T_hist,
+        PAA_pred_hist=stepper.PAA_pred_hist,    # overwritten in Task 8
+        PAA_true_hist=stepper.PAA_true_hist,    # overwritten in Task 8
+        raman_key=stepper.raman_key,            # overwritten in Task 7
+        prev_raman_spec=stepper.prev_raman_spec,# overwritten in Task 7
         Fc_prev=Fc,
         Fh_prev=Fh,
         Fb_prev=Fb,
