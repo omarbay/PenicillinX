@@ -43,6 +43,7 @@ from __future__ import annotations
 from typing import Literal, NamedTuple
 
 import jax.numpy as jnp
+from jaxtyping import Array, Float
 
 from penicillin_gym.sim.control.pid import pid_controller
 from penicillin_gym.sim.constants import (
@@ -124,7 +125,7 @@ def compute_fpaa(
     paa_pred_hist: tuple[float, float, float, float],
     paa_true_hist: tuple[float, float, float, float],
     config: PAAPIConfig,
-) -> float:
+) -> Float[Array, ""]:
     """Compute Fpaa for one step.
 
     Returns SBC baseline if t_now < holdoff_h. Otherwise runs the generic
@@ -133,10 +134,11 @@ def compute_fpaa(
     paa_d_source and paa_d_delay_steps are moot in PI mode.
 
     History tuples are (k-1, k-2, k-3, k-4); slot 0 is most recent.
-    """
-    if t_now < config.holdoff_h:
-        return fpaa_sbc
 
+    JIT-traceable: the holdoff gate uses jnp.where (not Python `if`) and the
+    PID is always evaluated, so this function traces under jit/scan. Returns
+    a 0-d jnp array (not a Python float).
+    """
     pv_err_hist = (
         paa_pred_hist if config.error_source == "predicted" else paa_true_hist
     )
@@ -161,4 +163,4 @@ def compute_fpaa(
         Td=config.td,
         h=h,
     )
-    return float(u)
+    return jnp.where(t_now < config.holdoff_h, jnp.asarray(fpaa_sbc), u)

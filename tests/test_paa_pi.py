@@ -176,11 +176,34 @@ class TestComputeFpaa:
         )
         assert out0 != out1
 
-    def test_returns_python_float(self):
+    def test_returns_jax_scalar_and_jit_traces(self):
+        """Output is a 0-d jnp array and the function traces under jit."""
         cfg = self._base_config()
         out = compute_fpaa(
             t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
             paa_pred_hist=_hist_at(1100.0), paa_true_hist=_hist_at(1100.0),
             config=cfg,
         )
-        assert isinstance(out, float)
+        import jax.numpy as jnp
+        assert isinstance(out, jax.Array)
+        assert out.shape == ()
+        assert jnp.issubdtype(out.dtype, jnp.floating)
+
+        # JIT trace check: holdoff gate must use jnp.where, not Python `if`,
+        # and there must be no float() conversion that would force a host copy.
+        @jax.jit
+        def jitted(t_now, fpaa_sbc, fpaa_prev, pred_hist, true_hist):
+            return compute_fpaa(
+                t_now=t_now, h=0.2, fpaa_sbc=fpaa_sbc, fpaa_prev=fpaa_prev,
+                paa_pred_hist=pred_hist, paa_true_hist=true_hist, config=cfg,
+            )
+
+        # Evaluate both holdoff paths under jit.
+        out_pre = jitted(jnp.asarray(5.0), jnp.asarray(0.0), jnp.asarray(5.0),
+                         _hist_at(1100.0), _hist_at(1100.0))
+        out_post = jitted(jnp.asarray(50.0), jnp.asarray(0.0), jnp.asarray(5.0),
+                          _hist_at(1100.0), _hist_at(1100.0))
+        assert isinstance(out_pre, jax.Array)
+        assert isinstance(out_post, jax.Array)
+        # Pre-holdoff: matches fpaa_sbc.
+        assert float(out_pre) == pytest.approx(0.0, abs=1e-9)
