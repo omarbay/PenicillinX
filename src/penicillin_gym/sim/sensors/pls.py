@@ -97,3 +97,32 @@ def pls_step(spectrum: Float[Array, "2200"]) -> Float[Array, ""]:
     bands  = _paa_bands(diffed)
     b      = load_pls_coefficients()
     return jnp.dot(bands, b)
+
+
+def pls_step_filtered(
+    spectrum: Float[Array, "2200"],
+    prev_filtered: tuple[float, float],
+    k: int,
+) -> Float[Array, ""]:
+    """PLS prediction with 3-point moving average (paper Section 5.1).
+
+    Stepper-side equivalent of the inline filter at simulation.py:335 in the
+    scan path. Matches MATLAB Substrate_prediction.m:13-15:
+        if j > 20:
+            X.PAA_pred.y(j) = (X.PAA_pred.y(j-1) + X.PAA_pred.y(j-2) + X.PAA_pred.y(j)) / 3
+    The `j > 20` gate is a warm-up window: averaging requires two prior filtered samples.
+
+    Args:
+        spectrum: Raman spectrum at step k, shape (2200,).
+        prev_filtered: (filtered[k-1], filtered[k-2]). When k <= 20 these are ignored.
+        k: Current step (1-indexed, matching the rest of the simulator).
+
+    Returns:
+        Filtered PAA prediction (scalar).
+    """
+    raw = pls_step(spectrum)
+    return jnp.where(
+        k > 20,
+        (raw + prev_filtered[0] + prev_filtered[1]) / 3.0,
+        raw,
+    )
