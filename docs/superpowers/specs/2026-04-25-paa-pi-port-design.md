@@ -31,10 +31,14 @@ src/penicillin_gym/sim/
 │   ├── sbc.py                     ← unchanged (Fpaa SBC recipe still defines pre-hold-off baseline)
 │   └── paa_pi.py                  ← NEW — PAAPIConfig, resolve_paa_config, compute_fpaa
 ├── sensors/
-│   └── pls.py                     ← MODIFIED — add predict_paa_filtered (3-point MA per paper)
-├── core/types.py                  ← MODIFIED — extend StepperState with PAA_pred_hist, PAA_true_hist
-├── api.py                         ← MODIFIED — step_simulation gets 8 new optional args
+│   └── pls.py                     ← MODIFIED — add pls_step_filtered (3-point MA per paper)
+├── api.py                         ← MODIFIED — extend StepperState with PAA_pred_hist, PAA_true_hist; step_simulation gets 8 new optional args
 └── constants.py                   ← MODIFIED — add PAA_PI_* defaults block
+
+Note: `StepperState` is defined in `api.py` (not `core/types.py`); we keep it there.
+The 3-point MA is already implemented inline in `simulation.py:335` for the scan-based
+batch path; our `pls_step_filtered` is the stepper-side equivalent so step-by-step
+callers get the same filtered prediction as scan callers.
 ```
 
 **Per-step data flow:**
@@ -43,8 +47,8 @@ src/penicillin_gym/sim/
 Raman spectrum (k)
    │
    ▼
-pls.predict_paa_filtered(spectrum, prev_two_filtered, k)
-   │   raw = predict_paa(spectrum)
+pls.pls_step_filtered(spectrum, prev_two_filtered, k)
+   │   raw = pls_step(spectrum)
    │   if k > 20:  filtered = (raw + prev[0] + prev[1]) / 3   ← MATLAB Substrate_prediction.m:13-15
    │   else:       filtered = raw                              ← warm-up
    ▼
@@ -152,12 +156,12 @@ The block:
 
 ## 5. Algorithm
 
-### 5.1 `sensors/pls.py` — add `predict_paa_filtered`
+### 5.1 `sensors/pls.py` — add `pls_step_filtered`
 
 Stateful entry point that wraps the existing stateless `predict_paa`:
 
 ```python
-def predict_paa_filtered(
+def pls_step_filtered(
     spectrum: Float[Array, "N"],
     prev_filtered: tuple[float, float],   # (k-1, k-2) filtered predictions
     k: int,                               # current step
@@ -169,7 +173,7 @@ def predict_paa_filtered(
             X.PAA_pred.y(j) = (X.PAA_pred.y(j-1) + X.PAA_pred.y(j-2) + X.PAA_pred.y(j)) / 3
     The `j > 20` gate is a warm-up window: averaging requires two prior filtered samples.
     """
-    raw = predict_paa(spectrum)
+    raw = pls_step(spectrum)
     return jnp.where(
         k > 20,
         (raw + prev_filtered[0] + prev_filtered[1]) / 3.0,
@@ -177,9 +181,9 @@ def predict_paa_filtered(
     )
 ```
 
-`predict_paa` (raw) stays unchanged — anyone wanting unfiltered PLS output uses it directly. Only `step_simulation` calls the filtered variant.
+`pls_step` (raw) stays unchanged — anyone wanting unfiltered PLS output uses it directly. Only `step_simulation` calls the filtered variant.
 
-### 5.2 `sim/core/types.py` — `StepperState` extension
+### 5.2 `sim/api.py` — `StepperState` extension
 
 Add two fields, mirroring the existing `pH_H_hist` / `T_hist` convention:
 
@@ -347,7 +351,7 @@ Fpaa = compute_fpaa(
 
 History rolling at the bottom (parallel to existing pH/T history rolling — see Section 5.2 for code).
 
-The new filtered prediction is computed wherever the existing Raman pipeline currently produces the unfiltered prediction; that producer flips to `predict_paa_filtered`, with `prev_filtered=stepper.PAA_pred_hist[:2]`.
+The new filtered prediction is computed wherever the existing Raman pipeline currently produces the unfiltered prediction; that producer flips to `pls_step_filtered`, with `prev_filtered=stepper.PAA_pred_hist[:2]`.
 
 ---
 
@@ -359,7 +363,7 @@ Four layers. Each answers a different question.
 
 | Function | Tests |
 |---|---|
-| `predict_paa_filtered` | (a) `k <= 20`: returns raw, prev ignored. (b) `k > 20`: returns mean of (raw, prev[0], prev[1]). (c) Linearity in spectrum scaling when warm. (d) JIT-compiles with `k` as static int. |
+| `pls_step_filtered` | (a) `k <= 20`: returns raw, prev ignored. (b) `k > 20`: returns mean of (raw, prev[0], prev[1]). (c) Linearity in spectrum scaling when warm. (d) JIT-compiles with `k` as static int. |
 | `resolve_paa_config` | (a) `None` for each arg → constant from the `PAA_PI_*` block in `sim/constants.py`. (b) Explicit value passes through. (c) `d_delay_steps ∉ {0, 1}` → `ValueError`. (d) Invalid `error_source`/`d_source` literal → `ValueError`. |
 | `compute_fpaa` | (a) `t_now < holdoff_h` → returns `fpaa_sbc`. (b) Activation boundary at `t_now == holdoff_h`. (c) Saturation: huge positive error → `fpaa_max=150`. (d) Saturation: huge negative error → `fpaa_min=0`. (e) `error_source` switching: identical predicted and true histories → identical output; differing histories → differing output. (f) `d_delay_steps` invariance under `td=0`: any value → identical output. (g) Steady state: `PV = setpoint` → error = 0 (P term zero). |
 
@@ -381,10 +385,10 @@ CI runs both, fails on drift beyond `atol=1e-6, rtol=1e-5`. Intentional changes 
 
 ### 6.4 Layer 4 — MATLAB/Octave oracle comparison
 
-The strongest validation we can produce. `IndPenSim_V2.01/oracle_data.mat` (restored from git history) is a MATLAB-generated reference batch.
+The strongest validation we can produce. `tests/oracle_data.mat` (already committed in repo) is a MATLAB-generated reference batch.
 
 ```
-1. scipy.io.loadmat('IndPenSim_V2.01/oracle_data.mat')
+1. scipy.io.loadmat('tests/oracle_data.mat')
    → inspect Ctrl_flags.Raman_spec value
 2a. If Raman_spec == 2:
        use it directly. Compare with rtol=1e-3, atol=1e-2.
@@ -424,7 +428,7 @@ Three commits, each independently buildable and testable.
 
 | # | Commit subject | Touches | Tests added |
 |---|---|---|---|
-| 1 | `feat(sim): add PAA PI defaults and history buffers` | `sim/constants.py` (+`PAA_PI_*` block with comment-block rationale), `sim/core/types.py` (+`PAA_pred_hist`, `PAA_true_hist`), `sim/sensors/pls.py` (+`predict_paa_filtered`) | Layer 1 tests for `predict_paa_filtered`. StepperState init test with new fields. |
+| 1 | `feat(sim): add PAA PI defaults and history buffers` | `sim/constants.py` (+`PAA_PI_*` block with comment-block rationale), `sim/core/types.py` (+`PAA_pred_hist`, `PAA_true_hist`), `sim/sensors/pls.py` (+`pls_step_filtered`) | Layer 1 tests for `pls_step_filtered`. StepperState init test with new fields. |
 | 2 | `feat(sim): add PAA PI controller with paper/MATLAB parity modes` | `sim/control/paa_pi.py` (NEW). **This commit's body contains the full Section 4 rationale block verbatim.** | Layer 1 tests for `resolve_paa_config` and `compute_fpaa`. |
 | 3 | `feat(sim): wire PAA PI into step_simulation` | `sim/api.py:step_simulation` (+8 args, +PI call site, +history rolling). Regression fixtures committed. Layer 4 oracle test added. | Layer 2 integration, Layer 3 regression, Layer 4 oracle. |
 
@@ -432,11 +436,11 @@ Three commits, each independently buildable and testable.
 
 | Risk | Likelihood | Mitigation |
 |---|---|---|
-| `oracle_data.mat` was generated with `Raman_spec ≠ 2` (PI never active) | Medium-high. MATLAB's typical `indpensim_run.m` ships `Raman_spec=0`. | First step of commit 3 inspects the file. If `Raman_spec≠2`, regenerate via Octave using existing `scripts/octave_*.m` as recipes for env setup. |
+| `tests/oracle_data.mat` was generated with `Raman_spec ≠ 2` (PI never active) | Medium-high. MATLAB's typical `indpensim_run.m` ships `Raman_spec=0`. | First step of commit 3 inspects the file. If `Raman_spec≠2`, regenerate via Octave using existing `scripts/octave_*.m` as recipes for env setup, OR fall back to a synthetic oracle: run our sim in MATLAB-parity mode and hand-verify against MATLAB control law arithmetic on a few sampled steps. |
 | Octave-regenerated oracle drifts beyond tolerance | Low | Tolerances already loose. If insufficient, document actual drift and loosen further with explanation in fixture metadata. |
 | `PAA_*_hist` rolling breaks JIT through `_solve_step_jitted` | Low | History buffers live on `StepperState` (Python-side), not in the JAX-traced ODE step. Same pattern as existing `pH_H_hist`/`T_hist`. |
 | Adding 8 args to `step_simulation` makes the function objectively worse | Medium | Acknowledged. Documented as deferred-redesign cost (Section 9). |
-| 3-point MA in predictor changes existing PLS prediction outputs | Medium | `predict_paa` (raw) stays unchanged — `predict_paa_filtered` is a *new* function. Existing callers see no change. |
+| 3-point MA in predictor changes existing PLS prediction outputs | Medium | `pls_step` (raw) stays unchanged — `pls_step_filtered` is a *new* function. Existing callers see no change. |
 | MATLAB-parity test passes but paper-mode produces nonsense | Low | Layer 3 regression fixture committed with paper-mode defaults — divergent behavior shows up immediately in `Fpaa[t]` / `PAA[t]` plots vs visual sanity. |
 
 ---
@@ -561,7 +565,7 @@ step_simulation(stepper,
 
 | Commit | Adds |
 |---|---|
-| 1 | `PAA_PI_*` defaults block in `sim/constants.py`. `PAA_pred_hist`/`PAA_true_hist` on `StepperState`. `predict_paa_filtered` in `sim/sensors/pls.py`. |
+| 1 | `PAA_PI_*` defaults block in `sim/constants.py`. `PAA_pred_hist`/`PAA_true_hist` on `StepperState`. `pls_step_filtered` in `sim/sensors/pls.py`. |
 | 2 | `sim/control/paa_pi.py` — `PAAPIConfig`, `resolve_paa_config`, `compute_fpaa`. |
 | 3 | `step_simulation` wiring (8 new optional args). Regression fixtures. MATLAB/Octave oracle comparison test. |
 
