@@ -1,4 +1,7 @@
 """Integration tests for PAA PI through step_simulation."""
+import os
+from pathlib import Path
+
 import jax
 import numpy as np
 import pytest
@@ -154,3 +157,56 @@ class TestStepSimulationPaaInputsBranch:
         explicit = ControlInputs(Fpaa=42.0)
         s = step_simulation(s, inputs=explicit)
         assert float(s.last_inputs.Fpaa) == pytest.approx(42.0, abs=1e-9)
+
+
+class TestPaaRegressionFixtures:
+    """Locked snapshots of Fpaa/PAA/PAA_pred/P trajectories.
+
+    Regenerate fixtures intentionally as part of a PR by setting REGEN=1.
+    """
+    FIXTURE_DIR = Path(__file__).parent / "fixtures" / "paa_pi"
+
+    @staticmethod
+    def _run(batch_length=30.0, **paa_kwargs):
+        cfg = SimulationConfig(
+            seed=2026, raman_enabled=True, batch_length=batch_length,
+            disturbances_enabled=False,
+        )
+        stepper = create_stepper(cfg)
+        Fpaa_t, PAA_t, PAA_pred_t, P_t = [], [], [], []
+        for _ in range(int(batch_length / stepper.h)):
+            stepper = step_simulation(stepper, **paa_kwargs)
+            Fpaa_t.append(float(stepper.last_inputs.Fpaa))
+            PAA_t.append(float(stepper.state.PAA))
+            PAA_pred_t.append(float(stepper.PAA_pred_hist[0]))
+            P_t.append(float(stepper.state.P))
+        return (
+            np.asarray(Fpaa_t),
+            np.asarray(PAA_t),
+            np.asarray(PAA_pred_t),
+            np.asarray(P_t),
+        )
+
+    def _check(self, name: str, **paa_kwargs):
+        path = self.FIXTURE_DIR / name
+        out = self._run(**paa_kwargs)
+        if os.environ.get("REGEN") == "1" or not path.exists():
+            self.FIXTURE_DIR.mkdir(parents=True, exist_ok=True)
+            np.savez(path, Fpaa=out[0], PAA=out[1], PAA_pred=out[2], P=out[3])
+            pytest.skip(f"Regenerated fixture {name}")
+        ref = np.load(path)
+        np.testing.assert_allclose(out[0], ref["Fpaa"], atol=1e-6, rtol=1e-5)
+        np.testing.assert_allclose(out[1], ref["PAA"],  atol=1e-6, rtol=1e-5)
+        np.testing.assert_allclose(out[2], ref["PAA_pred"], atol=1e-6, rtol=1e-5)
+        np.testing.assert_allclose(out[3], ref["P"], atol=1e-6, rtol=1e-5)
+
+    def test_paper_mode_default(self):
+        self._check("paper_mode_default.npz")
+
+    def test_matlab_parity_mode(self):
+        self._check(
+            "matlab_parity.npz",
+            paa_setpoint=1200.0,
+            paa_holdoff_h=10.0,
+            paa_error_source="true",
+        )
