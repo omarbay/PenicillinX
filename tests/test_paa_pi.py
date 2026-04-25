@@ -59,3 +59,128 @@ class TestResolvePaaConfig:
             resolve_paa_config(d_delay_steps=2)
         with pytest.raises(ValueError, match="paa_d_delay_steps"):
             resolve_paa_config(d_delay_steps=-1)
+
+
+# --------------------------- compute_fpaa ---------------------------
+
+
+# A history tuple is (k-1, k-2, k-3, k-4); slot 0 is most recent.
+# Helper: histories at the setpoint produce zero error and stationary D.
+def _hist_at(value: float):
+    return (value, value, value, value)
+
+
+class TestComputeFpaa:
+    def _base_config(self, **overrides):
+        kwargs = dict(
+            setpoint=1250.0, kp=0.1, ti=0.5, td=0.0, holdoff_h=25.0,
+            error_source="predicted", d_source="predicted", d_delay_steps=1,
+        )
+        kwargs.update(overrides)
+        return resolve_paa_config(**kwargs)
+
+    def test_holdoff_returns_sbc(self):
+        cfg = self._base_config()
+        out = compute_fpaa(
+            t_now=10.0, h=0.2, fpaa_sbc=5.0, fpaa_prev=4.0,
+            paa_pred_hist=_hist_at(1100.0), paa_true_hist=_hist_at(1100.0),
+            config=cfg,
+        )
+        assert out == 5.0
+
+    def test_activates_at_holdoff_boundary(self):
+        cfg = self._base_config()
+        # At t_now == holdoff_h the PI is active (the >= boundary).
+        out = compute_fpaa(
+            t_now=25.0, h=0.2, fpaa_sbc=5.0, fpaa_prev=4.0,
+            paa_pred_hist=_hist_at(1250.0), paa_true_hist=_hist_at(1250.0),
+            config=cfg,
+        )
+        # Steady state at the setpoint: error=0, prev_error=0 → u = u_prev.
+        assert out == pytest.approx(4.0, abs=1e-9)
+
+    def test_steady_state_returns_uprev(self):
+        cfg = self._base_config()
+        out = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=999.0, fpaa_prev=7.5,
+            paa_pred_hist=_hist_at(1250.0), paa_true_hist=_hist_at(1250.0),
+            config=cfg,
+        )
+        assert out == pytest.approx(7.5, abs=1e-9)
+
+    def test_saturates_at_fpaa_max_for_huge_positive_error(self):
+        cfg = self._base_config()
+        # PV way below setpoint → positive error → controller wants to push high.
+        out = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=149.0,
+            paa_pred_hist=_hist_at(0.0), paa_true_hist=_hist_at(0.0),
+            config=cfg,
+        )
+        assert out == pytest.approx(150.0, abs=1e-9)
+
+    def test_saturates_at_fpaa_min_for_huge_negative_error(self):
+        cfg = self._base_config()
+        # PV way above setpoint → negative error → controller wants to push low.
+        out = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=1.0,
+            paa_pred_hist=_hist_at(10000.0), paa_true_hist=_hist_at(10000.0),
+            config=cfg,
+        )
+        assert out == pytest.approx(0.0, abs=1e-9)
+
+    def test_error_source_switching_changes_output(self):
+        cfg_pred = self._base_config(error_source="predicted")
+        cfg_true = self._base_config(error_source="true")
+        pred_hist = _hist_at(1100.0)
+        true_hist = _hist_at(1300.0)
+
+        out_pred = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=pred_hist, paa_true_hist=true_hist, config=cfg_pred,
+        )
+        out_true = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=pred_hist, paa_true_hist=true_hist, config=cfg_true,
+        )
+        assert out_pred != out_true
+
+    def test_d_delay_invariant_under_td_zero(self):
+        # With td=0, D term is gated off, so d_delay_steps should not matter.
+        cfg0 = self._base_config(d_delay_steps=0, td=0.0)
+        cfg1 = self._base_config(d_delay_steps=1, td=0.0)
+        # Non-arithmetic history: second differences differ at d=0 vs d=1 windows,
+        # so any D leakage would be exposed here.
+        pred_hist = (1100.0, 1160.0, 1200.0, 1250.0)
+        out0 = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=pred_hist, paa_true_hist=pred_hist, config=cfg0,
+        )
+        out1 = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=pred_hist, paa_true_hist=pred_hist, config=cfg1,
+        )
+        assert out0 == pytest.approx(out1, rel=1e-12)
+
+    def test_d_delay_changes_output_when_td_positive(self):
+        cfg0 = self._base_config(d_delay_steps=0, td=0.1)
+        cfg1 = self._base_config(d_delay_steps=1, td=0.1)
+        # Non-arithmetic so the second differences differ at d=0 vs d=1 windows.
+        pred_hist = (1100.0, 1160.0, 1200.0, 1250.0)
+        out0 = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=pred_hist, paa_true_hist=pred_hist, config=cfg0,
+        )
+        out1 = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=pred_hist, paa_true_hist=pred_hist, config=cfg1,
+        )
+        assert out0 != out1
+
+    def test_returns_python_float(self):
+        cfg = self._base_config()
+        out = compute_fpaa(
+            t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
+            paa_pred_hist=_hist_at(1100.0), paa_true_hist=_hist_at(1100.0),
+            config=cfg,
+        )
+        assert isinstance(out, float)

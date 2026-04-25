@@ -115,6 +115,50 @@ def resolve_paa_config(
     )
 
 
-def compute_fpaa(*args, **kwargs):
-    """Stub — compute_fpaa is added in Task 4."""
-    raise NotImplementedError("compute_fpaa is added in Task 4")
+def compute_fpaa(
+    *,
+    t_now: float,
+    h: float,
+    fpaa_sbc: float,
+    fpaa_prev: float,
+    paa_pred_hist: tuple[float, float, float, float],
+    paa_true_hist: tuple[float, float, float, float],
+    config: PAAPIConfig,
+) -> float:
+    """Compute Fpaa for one step.
+
+    Returns SBC baseline if t_now < holdoff_h. Otherwise runs the generic
+    pid_controller on the configured error/D source. With td=0 (default)
+    the D term is gated off by pid_controller's PID_TD_MIN_THRESHOLD, so
+    paa_d_source and paa_d_delay_steps are moot in PI mode.
+
+    History tuples are (k-1, k-2, k-3, k-4); slot 0 is most recent.
+    """
+    if t_now < config.holdoff_h:
+        return fpaa_sbc
+
+    pv_err_hist = (
+        paa_pred_hist if config.error_source == "predicted" else paa_true_hist
+    )
+    err = config.setpoint - pv_err_hist[0]
+    err_prev = config.setpoint - pv_err_hist[1]
+
+    pv_d_hist = paa_pred_hist if config.d_source == "predicted" else paa_true_hist
+    d = config.d_delay_steps
+    yk, yk1, yk2 = pv_d_hist[d], pv_d_hist[d + 1], pv_d_hist[d + 2]
+
+    u = pid_controller(
+        uk1=jnp.asarray(fpaa_prev),
+        ek=jnp.asarray(err),
+        ek1=jnp.asarray(err_prev),
+        yk=jnp.asarray(yk),
+        yk1=jnp.asarray(yk1),
+        yk2=jnp.asarray(yk2),
+        u_min=config.fpaa_min,
+        u_max=config.fpaa_max,
+        Kp=config.kp,
+        Ti=config.ti,
+        Td=config.td,
+        h=h,
+    )
+    return float(u)
