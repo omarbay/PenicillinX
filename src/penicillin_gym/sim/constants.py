@@ -333,3 +333,49 @@ MIN_PER_HR: float = 60.0
 # Factor 0.001 converts [mg/L·m³] to consistent SI units in the gas-phase balance.
 # MATLAB indpensim_ode.m line ~547.
 O2_UNIT_CONV: float = 0.001
+
+# ---------------------------------------------------------------------------
+# PAA PI controller defaults
+# (MATLAB: fctrl_indpensim.m lines 400-440; Paper: Goldrick et al. 2019,
+#  Section 5.1 "Control stage", line 297)
+#
+# Why both `"predicted"` and `"true"` are exposed:
+#
+# The paper (Goldrick et al. 2019, Section 5.1, "Control stage") is explicit
+# that the PI loop's PV is the filtered Raman soft-sensor — that's the entire
+# point of the PAT/QbD argument the paper makes. A real plant operator has no
+# access to the true PAA state in real-time; the soft-sensor is what makes
+# closed-loop control physically realizable. Therefore "predicted" is the
+# default and is the correct mode for any RL training where the policy is
+# meant to transfer to a real plant.
+#
+# However, the shipped MATLAB simulator (fctrl_indpensim.m:405-410) ships
+# with PAA_err = PAA_sp - X.PAA.y(k-1) — i.e., error built from the true ODE
+# state, not the soft-sensor. This appears to be a half-finished migration:
+# the commented-out lines fctrl_indpensim.m:418-419 show the author was in
+# the middle of switching to X.PAA_pred.y for the error too, paired with a
+# D-input window at k-2/k-3/k-4 that is internally consistent with that
+# older error indexing. The shipped code has the new error window (k-1, k-2)
+# but the orphaned old D-window (k-2, k-3, k-4).
+#
+# Several published RL/control studies use the MATLAB simulator as-is. If
+# they did not patch this line, their controllers had silent oracle access
+# to the true PAA — meaning their reported policies may not transfer to a
+# plant where only the soft-sensor is available. The "true" mode is
+# preserved so we can:
+#   1. Reproduce those studies bit-for-bit (within ODE/RNG tolerance) and
+#      verify the discrepancy.
+#   2. Run controlled ablations ("predicted" vs "true") to quantify the bias.
+#
+# Use "predicted" for any controller you intend to deploy. Use "true" only
+# for replication studies.
+# ---------------------------------------------------------------------------
+
+PAA_PI_SETPOINT: float      = 1250.0    # mg/L  (paper Fig. 6C; MATLAB ships 1200)
+PAA_PI_KP: float            = 0.1       #       (MATLAB fctrl_indpensim.m:437)
+PAA_PI_TI: float            = 0.5       # h     (MATLAB fctrl_indpensim.m:437)
+PAA_PI_TD: float            = 0.0       #       PI, not PID
+PAA_PI_HOLDOFF_H: float     = 25.0      # h     (paper line 297; MATLAB ships 10h)
+PAA_PI_FPAA_MIN: float      = 0.0       # L/h
+PAA_PI_FPAA_MAX: float      = 150.0     # L/h
+PAA_PI_D_DELAY_STEPS: int   = 1         #       Default to MATLAB indexing for off-script Td>0 experiments
