@@ -25,3 +25,4 @@ Extracted from git commit `4aea4684d68c32186f55cab2791a264aff0ea1ea` (initial In
 | ODE solver | MATLAB `ode45` (adaptive Dormand-Prince) | diffrax `Dopri5` | Different adaptive step schedules → ~1-3% trajectory drift |
 | pH state variable | Stored as H⁺ concentration [mol/L] in ODE | Same | Internal representation identical; converted to pH at batch assembly |
 | `delta_c_o` parameter name | `delta_c_o` (par 86) | `delta_c_0` (zero) | Cosmetic rename; value unchanged |
+| Fa/Fb atol | (pH deadband boundary) | 4.0 | At pH deadband crossing (~25h), Fa/Fb show 1-step phase shift (3/1150 timesteps, <0.3%) due to different ODE solver adaptive crossing times |
