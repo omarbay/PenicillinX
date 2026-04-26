@@ -67,6 +67,254 @@ from penicillin_gym.sim.constants import (
 )
 from penicillin_gym.sim.sensors.raman import raman_step, WAVENUMBER_MAX
 from penicillin_gym.sim.sensors.pls import pls_step
+from penicillin_gym.sim.step import (
+    step,
+    StepperState,
+    StepInputs,
+    PIDGains,
+    PIDLoopGains,
+    PAAPIConfig,
+    FaultOverrides,
+    Disturbances,
+)
+
+
+# ============================================================
+# Scan-path step() adapters (Task 2.1)
+# ============================================================
+#
+# scan_body uses the hard-coded constants from constants.py for PID gains and
+# has no PAA-PI overlay. step() is parameterized over PIDGains + PAAPIConfig,
+# so the scan-path path constructs both at module level: the PID gains match
+# constants.py exactly, and the PAA-PI config has a holdoff well past any
+# realistic horizon so step()'s PAA-PI is a guaranteed pass-through.
+_DEFAULT_SCAN_PID_GAINS = PIDGains(
+    pH_base=PIDLoopGains(
+        Kp=jnp.asarray(PH_BASE_KP),
+        Ti=jnp.asarray(PH_BASE_TI),
+        Td=jnp.asarray(PH_BASE_TD),
+    ),
+    pH_acid=PIDLoopGains(
+        Kp=jnp.asarray(PH_ACID_KP),
+        Ti=jnp.asarray(PH_ACID_TI),
+        Td=jnp.asarray(PH_ACID_TD),
+    ),
+    T_cool=PIDLoopGains(
+        Kp=jnp.asarray(TEMP_COOL_KP),
+        Ti=jnp.asarray(TEMP_COOL_TI),
+        Td=jnp.asarray(TEMP_COOL_TD),
+    ),
+    T_heat=PIDLoopGains(
+        Kp=jnp.asarray(TEMP_HEAT_KP),
+        Ti=jnp.asarray(TEMP_HEAT_TI),
+        Td=jnp.asarray(TEMP_HEAT_TD),
+    ),
+)
+
+_DEFAULT_SCAN_PAA_PI = PAAPIConfig(
+    setpoint=jnp.asarray(1250.0, dtype=jnp.float32),
+    kp=jnp.asarray(0.1, dtype=jnp.float32),
+    ti=jnp.asarray(0.5, dtype=jnp.float32),
+    td=jnp.asarray(0.0, dtype=jnp.float32),
+    holdoff_h=jnp.asarray(1e9, dtype=jnp.float32),  # effectively never crossed
+    error_source=jnp.int32(0),
+    d_source=jnp.int32(0),
+    d_delay_steps=jnp.int32(1),
+)
+
+
+def _xs_row_to_step_inputs(
+    x_row: dict,
+    *,
+    pid_gains: PIDGains,
+    paa_pi: PAAPIConfig,
+    pH_sp: jax.Array,
+    T_sp: jax.Array,
+) -> StepInputs:
+    """Build StepInputs for one scan row (already indexed by lax.scan).
+
+    NOTE: ``x_row`` here is the per-step pytree that lax.scan provides to the
+    body — each leaf has been indexed at the current step k. Therefore we read
+    ``x_row["Fg_fault_value"]`` and NOT ``xs["Fg_fault_value"][k]``.
+    """
+    faults = FaultOverrides(
+        Fg=x_row["Fg_fault_value"],
+        Fg_mask=x_row["Fg_fault_active"],
+        pressure=x_row["pressure_fault_value"],
+        pressure_mask=x_row["pressure_fault_active"],
+        Fs=x_row["Fs_fault_value"],
+        Fs_mask=x_row["Fs_fault_active"],
+        Fb=x_row["Fb_fault_value"],
+        Fb_mask=x_row["Fb_fault_active"],
+        Fc=x_row["Fc_fault_value"],
+        Fc_mask=x_row["Fc_fault_active"],
+        T_error=x_row["T_error"],
+        T_error_mask=jnp.bool_(False),
+        pH_error=x_row["pH_error"],
+        pH_error_mask=jnp.bool_(False),
+        fault_ref=jnp.where(x_row["fault_flag"], 1.0, 0.0),
+    )
+    disturbances = Disturbances(
+        distMuP=x_row["distMuP"],
+        distMuX=x_row["distMuX"],
+        distcs=x_row["distcs"],
+        distcoil=x_row["distcoil"],
+        distabc=x_row["distabc"],
+        distPAA=x_row["distPAA"],
+        distTcin=x_row["distTcin"],
+        distO_2in=x_row["distO_2in"],
+    )
+    return StepInputs(
+        Fs=x_row["Fs_sp"],
+        Fg=x_row["Fg_sp"],
+        Foil=x_row["Foil_sp"],
+        Fpaa_sbc=x_row["Fpaa_sp"],
+        Fw=x_row["Fw_sp"],
+        pressure=x_row["pressure_sp"],
+        Fremoved=x_row["F_discharge_sp"],
+        pH_sp=pH_sp,
+        T_sp=T_sp,
+        pid_gains=pid_gains,
+        paa_pi=paa_pi,
+        faults=faults,
+        disturbances=disturbances,
+        t_start=x_row["t_start"],
+        t_end=x_row["t_end"],
+    )
+
+
+def _carry_tuple_to_stepper(carry, params: ModelParameters) -> StepperState:
+    """Bridge: convert the existing 15-tuple scan carry into a StepperState.
+
+    Mapping (see ``prepare_scan_inputs`` for the carry shape):
+      (state_arr, mux_max, pH_H_hist, T_hist,
+       Fc_prev, Fh_prev, Fb_prev, Fa_prev,
+       muX_buf, muX_ptr, k,
+       raman_key, prev_spec, paa_pred_1, paa_pred_2)
+
+    The carry's ``mux_max`` is the live (mutated) value; we splice it into
+    ``params`` via ``eqx.tree_at`` so step() reads the correct mux_max via
+    ``stepper.params.mux_max``.
+
+    PAA history buffers in step() are length 4; scan-path tracks 2
+    predictions. We pad with zeros: PAA_pred_hist = [paa_pred_1, paa_pred_2,
+    0, 0]. PAA_true_hist is unused because PAA-PI is gated off.
+    """
+    (state_arr, mux_max, pH_H_hist, T_hist,
+     Fc_prev, Fh_prev, Fb_prev, Fa_prev,
+     muX_buf, muX_ptr, k,
+     raman_key, prev_spec, paa_pred_1, paa_pred_2) = carry
+
+    state = SimulationState.from_array(state_arr)
+    params_with_mux = eqx.tree_at(lambda p: p.mux_max, params, mux_max)
+
+    fdtype = state_arr.dtype
+    PAA_pred_hist = jnp.array(
+        [paa_pred_1, paa_pred_2,
+         jnp.asarray(0.0, dtype=fdtype),
+         jnp.asarray(0.0, dtype=fdtype)],
+        dtype=fdtype,
+    )
+    PAA_true_hist = jnp.zeros(4, dtype=fdtype)
+
+    return StepperState(
+        state=state,
+        params=params_with_mux,
+        pH_H_hist=pH_H_hist,
+        T_hist=T_hist,
+        Fc_prev=Fc_prev,
+        Fh_prev=Fh_prev,
+        Fb_prev=Fb_prev,
+        Fa_prev=Fa_prev,
+        muX_buf=muX_buf,
+        muX_ptr=muX_ptr,
+        PAA_pred_hist=PAA_pred_hist,
+        PAA_true_hist=PAA_true_hist,
+        raman_key=raman_key,
+        prev_raman_spec=prev_spec,
+        k=k,
+    )
+
+
+def _stepper_to_carry_tuple(stepper: StepperState):
+    """Inverse of ``_carry_tuple_to_stepper``: produce the 15-tuple carry that
+    scan-path callers expect.
+
+    PAA_pred_hist[0] = paa_pred_1 (most recent), PAA_pred_hist[1] = paa_pred_2
+    (two steps back). The remaining length-4 slots are dropped.
+    """
+    return (
+        stepper.state.to_array(),
+        stepper.params.mux_max,
+        stepper.pH_H_hist,
+        stepper.T_hist,
+        stepper.Fc_prev,
+        stepper.Fh_prev,
+        stepper.Fb_prev,
+        stepper.Fa_prev,
+        stepper.muX_buf,
+        stepper.muX_ptr,
+        stepper.k,
+        stepper.raman_key,
+        stepper.prev_raman_spec,
+        stepper.PAA_pred_hist[0],
+        stepper.PAA_pred_hist[1],
+    )
+
+
+def _build_scan_output(
+    stepper: StepperState,
+    step_inputs: StepInputs,
+    *,
+    raman_enabled: bool,
+):
+    """Reconstruct the per-step output triple matching scan_body's shape:
+        (state_ctrl_output[46], spec_i[WAVENUMBER_MAX], paa_pred_i[scalar]).
+
+    The post-fault-applied actuator values are reconstructed from
+    ``step_inputs`` (pre-fault SBC values) + masks; the PID-driven
+    Fa/Fb/Fc/Fh come from the new stepper. With PAA-PI gated off, applied
+    Fpaa equals Fpaa_sbc. fault_ref is the same scalar that step() consumed.
+    """
+    new_state_arr = stepper.state.to_array()
+
+    # Post-fault actuators (mirror scan_body: jnp.where(mask, fault_value, sbc))
+    Fg = jnp.where(step_inputs.faults.Fg_mask, step_inputs.faults.Fg, step_inputs.Fg)
+    Fs = jnp.where(step_inputs.faults.Fs_mask, step_inputs.faults.Fs, step_inputs.Fs)
+    pressure = jnp.where(
+        step_inputs.faults.pressure_mask, step_inputs.faults.pressure, step_inputs.pressure
+    )
+    Foil = step_inputs.Foil
+    Fw   = step_inputs.Fw
+    F_discharge = step_inputs.Fremoved
+    Fpaa = step_inputs.Fpaa_sbc  # PAA-PI gated off → applied == sbc
+
+    Fa = stepper.Fa_prev
+    Fb = stepper.Fb_prev
+    Fc = stepper.Fc_prev
+    Fh = stepper.Fh_prev
+
+    fault_ref = step_inputs.faults.fault_ref
+
+    fdtype = new_state_arr.dtype
+    state_ctrl_output = jnp.concatenate([
+        new_state_arr,
+        jnp.array(
+            [Fg, 100.0, Fs, Foil, Fa, Fb,
+             Fc, Fh, Fw, Fpaa, pressure, F_discharge],
+            dtype=fdtype,
+        ),
+        jnp.array([fault_ref], dtype=fdtype),
+    ])
+
+    if raman_enabled:
+        spec_i = stepper.prev_raman_spec
+        paa_pred_i = stepper.PAA_pred_hist[0]
+    else:
+        spec_i = jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64)
+        paa_pred_i = jnp.array(0.0, dtype=jnp.float64)
+
+    return (state_ctrl_output, spec_i, paa_pred_i)
 
 
 # ============================================================
@@ -163,219 +411,52 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
                raman_enabled, ode_rtol, ode_atol):
     """Core scan logic. Not JIT'd directly — wrapped by run_scan and run_scan_batched.
 
+    Task 2.1 refactor: this body is now a thin shim that delegates each step
+    to ``sim.step.step()`` (the single source of truth). The outer signature,
+    the carry shape (15-tuple), and the xs shape (dict-of-arrays produced by
+    ``prepare_scan_inputs``) are unchanged so callers stay compatible.
+
     `raman_enabled` is a static Python bool: when True, per-step Raman spectra
     and PLS PAA predictions are computed; when False, zero placeholders are
     emitted (the raman/pls ops are DCE'd from the JIT graph).
 
     `ode_rtol` / `ode_atol` are dynamic scalars forwarded to diffrax's PID
-    step controller inside ``solve_step``.
+    step controller inside ``solve_step`` (via ``step()``).
+
+    The unused outer-scope parameters ``h_ode`` and ``T`` are retained for
+    signature compatibility; ``step()`` derives ``h`` from ``inputs.t_end -
+    inputs.t_start`` and uses a fixed ``ODE_SUBSTEPS`` divisor internally.
     """
+    del h, h_ode, T  # signature compatibility; step() derives these itself
 
-    def scan_body(carry, x):
-        (state_arr, mux_max, pH_H_hist, T_hist,
-         Fc_prev, Fh_prev, Fb_prev, Fa_prev,
-         muX_buf, muX_ptr, k,
-         raman_key, prev_spec, paa_pred_1, paa_pred_2) = carry
+    initial_stepper = _carry_tuple_to_stepper(carry, params)
 
-        t_start = x["t_start"]
-        t_end   = x["t_end"]
-
-        # ---- Recipe setpoints ----
-        Fs          = x["Fs_sp"]
-        Fg          = x["Fg_sp"]
-        Foil        = x["Foil_sp"]
-        pressure    = x["pressure_sp"]
-        F_discharge = x["F_discharge_sp"]
-        Fw          = x["Fw_sp"]
-        Fpaa        = x["Fpaa_sp"]
-
-        # ---- pH Controller ----
-        # MATLAB uses k<=2 branch where all history = most recent value,
-        # and k=3 where ph2 = ph1 (since k>3 is false).
-        ph_0 = pH_H_to_pH(pH_H_hist[0])
-        ph_1 = pH_H_to_pH(pH_H_hist[1])
-        ph_2 = pH_H_to_pH(pH_H_hist[2])
-
-        ph  = ph_0
-        ph1 = jnp.where(k <= 2, ph_0, ph_1)
-        ph2 = jnp.where(k <= 2, ph_0, jnp.where(k <= 3, ph_1, ph_2))
-        ph_err  = pH_sp - ph
-        ph_err1 = jnp.where(k <= 2, ph_err, pH_sp - ph1)
-
-        Fb_base = pid_controller(
-            Fb_prev, ph_err, ph_err1, ph, ph1, ph2,
-            0, PH_BASE_U_MAX, PH_BASE_KP, PH_BASE_TI, PH_BASE_TD, h,
+    def scan_body(stepper, x_row):
+        step_inputs = _xs_row_to_step_inputs(
+            x_row,
+            pid_gains=_DEFAULT_SCAN_PID_GAINS,
+            paa_pi=_DEFAULT_SCAN_PAA_PI,
+            pH_sp=pH_sp,
+            T_sp=T_sp,
         )
-        Fa_acid = pid_controller(
-            Fa_prev, ph_err, ph_err1, ph, ph1, ph2,
-            0, PH_ACID_U_MAX, PH_ACID_KP, PH_ACID_TI, PH_ACID_TD, h,
-        )
-
-        need_base = ph_err >= -PH_DEADBAND
-        need_acid = ph_err <= -PH_DEADBAND
-
-        Fb = jnp.where(need_base, Fb_base, jnp.where(need_acid, Fb_prev * 0.5, 0.0))
-        Fa = jnp.where(need_base, 0.0,     jnp.where(need_acid, Fa_acid, 0.0))
-
-        # ---- Temperature Controller ----
-        # Same k<=2 / k<=3 special casing as pH (matches MATLAB fctrl_indpensim.m)
-        temp  = T_hist[0]
-        temp1 = jnp.where(k <= 2, T_hist[0], T_hist[1])
-        temp2 = jnp.where(k <= 2, T_hist[0], jnp.where(k <= 3, T_hist[1], T_hist[2]))
-        temp_err  = T_sp - temp
-        temp_err1 = jnp.where(k <= 2, temp_err, T_sp - temp1)
-
-        Fc_cool = pid_controller(
-            Fc_prev, temp_err, temp_err1, temp, temp1, temp2,
-            0, TEMP_U_MAX, TEMP_COOL_KP, TEMP_COOL_TI, TEMP_COOL_TD, h,
-        )
-        # MATLAB bug/feature: heating PID uses Fc_prev, not Fh_prev
-        Fh_heat = pid_controller(
-            Fc_prev, temp_err, temp_err1, temp, temp1, temp2,
-            0, TEMP_U_MAX, TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD, h,
-        )
-
-        need_cool = temp_err <= TEMP_DEADBAND
-        Fc = jnp.where(need_cool, Fc_cool, Fc_prev * 0.3)
-        Fh = jnp.where(need_cool, Fh_prev * 0.1, Fh_heat)
-        Fc = jnp.maximum(Fc, FLOW_MIN)
-        Fh = jnp.maximum(Fh, FLOW_MIN)
-
-        # ---- Faults ----
-        Fg       = jnp.where(x["Fg_fault_active"],       x["Fg_fault_value"],       Fg)
-        pressure = jnp.where(x["pressure_fault_active"],  x["pressure_fault_value"],  pressure)
-        Fs       = jnp.where(x["Fs_fault_active"],       x["Fs_fault_value"],       Fs)
-        Fb       = jnp.where(x["Fb_fault_active"],       x["Fb_fault_value"],       Fb)
-        Fc       = jnp.where(x["Fc_fault_active"],       x["Fc_fault_value"],       Fc)
-        fault_ref = jnp.where(x["fault_flag"], 1.0, 0.0)
-
-        # ---- mu_X decline protection ----
-        # Mirrors MATLAB indpensim.m:182-201 (commit 4aea468). See
-        # api._apply_mux_decline_protection for the full reference. The
-        # eager (numpy) and JIT (jnp) paths share semantics: gated by
-        # Inhib in {1, 2}, kick uses muX_hist[-1] (most-recent past value
-        # = MATLAB X.mu_X_calc.y(k-1)).
-        # `inhib_flag` is a static argname → Python branch is fine here.
-        if inhib_flag in (1, 2):
-            # Reconstruct temporal order from circular buffer (oldest at [0])
-            muX_hist = jnp.roll(muX_buf, -muX_ptr)
-            muX_diffs = jnp.diff(muX_hist)
-            n_declining = jnp.sum(muX_diffs < 0)
-            should_reduce = (k > MUX_REDUCTION_STEP_THRESHOLD) & (n_declining >= MUX_DECLINING_COUNT_THRESHOLD)
-            mux_max = jnp.where(should_reduce, muX_hist[-1] * 5.0, mux_max)
-
-        # ---- Reset mu_P_calc / mu_X_calc to 0 ----
-        state_arr_step = state_arr.at[StateIndex.mu_P_calc].set(0.0)
-        state_arr_step = state_arr_step.at[StateIndex.mu_X_calc].set(0.0)
-
-        # ---- Override mux_max in params ----
-        params_step = eqx.tree_at(lambda p: p.mux_max, params, mux_max)
-
-        # ---- Build ControlInputs ----
-        inputs = ControlInputs(
-            Fg=Fg, RPM=DEFAULT_RPM, Fs=Fs, Foil=Foil, Fa=Fa, Fb=Fb,
-            Fc=Fc, Fh=Fh, Fw=Fw, Fpaa=Fpaa, pressure=pressure,
-            viscosity=DEFAULT_VISCOSITY, Fremoved=F_discharge, NH3_shots=0.0,
-            Fault_ref=fault_ref,
-        )
-
-        # ---- Build SimulationState from array ----
-        state_obj = SimulationState.from_array(state_arr_step)
-
-        # ---- ODE step ----
-        new_state = solve_step(
-            state=state_obj,
-            params=params_step,
-            inputs=inputs,
-            t_start=t_start,
-            t_end=t_end,
-            h_ode=h_ode,
+        new_stepper = step(
+            stepper,
+            step_inputs,
+            params,
             inhib_flag=inhib_flag,
             dist_flag=dist_flag,
-            viscosity_flag=vis_flag,
-            disturbances=(
-                x["distMuP"], x["distMuX"], x["distcs"], x["distcoil"],
-                x["distabc"], x["distPAA"], x["distTcin"], x["distO_2in"],
-            ),
+            vis_flag=vis_flag,
             solver_type=solver_type,
+            raman_enabled=raman_enabled,
             ode_rtol=ode_rtol,
             ode_atol=ode_atol,
         )
-        new_state_arr = new_state.to_array()
+        out = _build_scan_output(new_stepper, step_inputs, raman_enabled=raman_enabled)
+        return new_stepper, out
 
-        # ---- Update carry ----
-        new_pH_H = new_state_arr[StateIndex.pH_H]
-        new_T    = new_state_arr[StateIndex.T]
-        new_muX  = new_state_arr[StateIndex.mu_X_calc]
-
-        new_pH_H_hist = jnp.array([new_pH_H, pH_H_hist[0], pH_H_hist[1]])
-        new_T_hist    = jnp.array([new_T,    T_hist[0],    T_hist[1]])
-        # Circular buffer: O(1) write; temporal order restored at read via jnp.roll
-        new_muX_buf = muX_buf.at[muX_ptr].set(new_muX)
-        new_muX_ptr = (muX_ptr + 1) % MUX_HISTORY_LENGTH
-
-        # ---- Raman analytics (conditional on raman_enabled static flag) ----
-        # scan-index convention: i = k - 1 (MATLAB k is 1-indexed)
-        i = k - 1
-        if raman_enabled:
-            raman_key_new, sub = jr.split(raman_key)
-
-            # Extract state vars needed by raman_step
-            P_val   = new_state_arr[3]
-            X_total = new_state_arr[11] + new_state_arr[12] + new_state_arr[13] + new_state_arr[14]
-            Visc    = new_state_arr[9]
-            S_val   = new_state_arr[0]
-            PAA_val = new_state_arr[29]
-
-            spec_computed = raman_step(
-                sub, P=P_val, X=X_total, viscosity=Visc,
-                S=S_val, PAA=PAA_val, k=k, h=h, T=T,
-            )
-            spec_i = jnp.where(
-                i >= 10,
-                spec_computed,
-                jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64),
-            )
-
-            # PLS step: uses prev_spec (spec_{i-1}); MATLAB j = k-1 lag
-            paa_raw = jnp.where(i >= 11, pls_step(prev_spec), jnp.array(0.0, dtype=jnp.float64))
-            paa_ma  = (paa_pred_2 + paa_pred_1 + paa_raw) / 3.0
-            paa_pred_i = jnp.where(i >= 21, paa_ma, paa_raw)
-        else:
-            raman_key_new = raman_key
-            spec_i = jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64)
-            paa_pred_i = jnp.array(0.0, dtype=jnp.float64)
-
-        new_carry = (
-            new_state_arr,
-            mux_max,
-            new_pH_H_hist,
-            new_T_hist,
-            Fc, Fh, Fb, Fa,
-            new_muX_buf,
-            new_muX_ptr,
-            k + 1,
-            raman_key_new,
-            spec_i,          # prev_spec for next step
-            paa_pred_i,      # paa_pred_1 (most recent) for next step
-            paa_pred_1,      # paa_pred_2 (two back) for next step
-        )
-
-        # ---- Output tuple ----
-        # Element 0: state(33) + control(12) + fault_ref(1) = 46 values
-        # Element 1: Raman spectrum (2200,)
-        # Element 2: PLS PAA prediction scalar
-        state_ctrl_output = jnp.concatenate([
-            new_state_arr,                               # 0:33  state
-            jnp.array([Fg, 100.0, Fs, Foil, Fa, Fb,     # 33:45 controls
-                        Fc, Fh, Fw, Fpaa, pressure,
-                        F_discharge]),
-            jnp.array([fault_ref]),                             # 45    fault_ref
-        ])
-
-        return new_carry, (state_ctrl_output, spec_i, paa_pred_i)
-
-    return jax.lax.scan(scan_body, carry, xs)
+    final_stepper, outputs = jax.lax.scan(scan_body, initial_stepper, xs)
+    final_carry = _stepper_to_carry_tuple(final_stepper)
+    return final_carry, outputs
 
 
 # Single-batch JIT wrapper (existing behavior)
