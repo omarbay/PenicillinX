@@ -327,3 +327,36 @@ def get_sbc_inputs_jax(
         pressure=table.pressure[idx], F_discharge=table.F_discharge[idx],
         Fw=table.Fw[idx], Fpaa=table.Fpaa[idx],
     )
+
+
+def sbc_step_inputs(
+    t_start: jax.Array,
+    h: jax.Array,
+    *,
+    pid_gains,
+    paa_pi,
+    pH_sp: jax.Array,
+    T_sp:  jax.Array,
+    sbc_table: SBCTable = DEFAULT_SBC_TABLE,
+):
+    """JIT-traceable: build a complete StepInputs from SBC at t_start.
+
+    Time-step convention: k = floor(t_start / 0.2) (matches MATLAB
+    h = 0.2h grid).  Owned upstream so no consumer needs to know either
+    SBC's table shape or the k = t/0.2 convention.
+    """
+    # Local import keeps sbc.py importable before step.py is loaded
+    from penicillin_gym.sim.step import (
+        StepInputs, no_faults, zero_disturbances,
+    )
+    k = (t_start / jnp.float32(0.2)).astype(jnp.int32)
+    sbc = get_sbc_inputs_jax(k, sbc_table)
+    return StepInputs(
+        Fs=sbc.Fs, Fg=sbc.Fg, Foil=sbc.Foil,
+        Fpaa_sbc=sbc.Fpaa, Fw=sbc.Fw,
+        pressure=sbc.pressure, Fremoved=sbc.F_discharge,
+        pH_sp=pH_sp, T_sp=T_sp,
+        pid_gains=pid_gains, paa_pi=paa_pi,
+        faults=no_faults(), disturbances=zero_disturbances(),
+        t_start=t_start, t_end=t_start + h,
+    )

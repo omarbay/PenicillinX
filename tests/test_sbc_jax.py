@@ -7,6 +7,10 @@ import pytest
 from penicillin_gym.sim.control.sbc import (
     SBCTable, SBCInputs, DEFAULT_SBC_TABLE,
     DEFAULT_RECIPES, get_sbc_inputs, get_sbc_inputs_jax,
+    sbc_step_inputs,
+)
+from penicillin_gym.sim.step import (
+    StepInputs, default_paa_pi_config, PIDLoopGains, PIDGains,
 )
 
 
@@ -48,3 +52,32 @@ def test_jax_staircase_jit_traceable():
     f = jax.jit(get_sbc_inputs_jax)
     out = f(jnp.int32(100))
     assert isinstance(out, SBCInputs)
+
+
+def _gains():
+    g = PIDLoopGains(Kp=jnp.float32(1), Ti=jnp.float32(1), Td=jnp.float32(0))
+    return PIDGains(pH_base=g, pH_acid=g, T_cool=g, T_heat=g)
+
+
+def test_sbc_step_inputs_packs_all_fields_at_t0():
+    h = jnp.float32(0.2)
+    si = sbc_step_inputs(
+        t_start=jnp.float32(0.0), h=h,
+        pid_gains=_gains(), paa_pi=default_paa_pi_config(),
+        pH_sp=jnp.float32(6.5), T_sp=jnp.float32(298.0),
+    )
+    assert isinstance(si, StepInputs)
+    assert float(si.t_start) == 0.0
+    assert float(si.t_end) == pytest.approx(0.2)
+    assert si.faults.Fg_mask == jnp.bool_(False)
+    assert float(si.disturbances.distMuP) == 0.0
+
+
+def test_sbc_step_inputs_jit_traceable():
+    f = jax.jit(sbc_step_inputs)
+    si = f(
+        jnp.float32(50.0), jnp.float32(0.2),
+        pid_gains=_gains(), paa_pi=default_paa_pi_config(),
+        pH_sp=jnp.float32(6.5), T_sp=jnp.float32(298.0),
+    )
+    assert isinstance(si, StepInputs)
