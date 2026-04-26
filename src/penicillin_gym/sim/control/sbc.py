@@ -307,3 +307,23 @@ def _build_default_sbc_table() -> SBCTable:
 
 
 DEFAULT_SBC_TABLE: SBCTable = _build_default_sbc_table()
+
+
+def get_sbc_inputs_jax(
+    k: jax.Array,
+    table: SBCTable = DEFAULT_SBC_TABLE,
+) -> SBCInputs:
+    """JIT-traceable staircase lookup. MATLAB-faithful: k <= breakpoint.
+
+    searchsorted(side='left') returns the first index i where k <= times[i],
+    matching the loop in get_setpoint_from_recipe. If k is past the last
+    breakpoint, idx clips to last entry.
+    """
+    k_f = k.astype(jnp.float32)
+    idx = jnp.searchsorted(table.times_steps, k_f, side="left")
+    idx = jnp.minimum(idx, table.times_steps.shape[0] - 1)
+    return SBCInputs(
+        Fs=table.Fs[idx], Fg=table.Fg[idx], Foil=table.Foil[idx],
+        pressure=table.pressure[idx], F_discharge=table.F_discharge[idx],
+        Fw=table.Fw[idx], Fpaa=table.Fpaa[idx],
+    )
