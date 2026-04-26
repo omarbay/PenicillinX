@@ -195,19 +195,28 @@ def init_stepper(
     z      = jnp.asarray(0.0, dtype=fdtype)
     spec_n = WAVENUMBER_MAX if raman_enabled else 0
     key    = raman_key if raman_key is not None else jnp.zeros(2, dtype=jnp.uint32)
+    # Mirror prepare_scan_inputs (simulation.py:724-740) so init_stepper
+    # produces a StepperState equivalent to scan_body's carry_init. PID
+    # history is seeded with the initial pH/T (so first-step PID errors are
+    # ~0 instead of pH_sp - 0); cooling/heating "previous" flows start at
+    # 1e-4 (MATLAB convention); k = 1 (MATLAB 1-indexed).
+    state_arr = state0.to_array()
+    pH_H_init = state_arr[StateIndex.pH_H].astype(fdtype)
+    T_init    = state_arr[StateIndex.T].astype(fdtype)
+    flow_init = jnp.asarray(1e-4, dtype=fdtype)
     return StepperState(
         state=state0,
         params=params,
-        pH_H_hist=jnp.zeros(3, dtype=fdtype),
-        T_hist=jnp.zeros(3, dtype=fdtype),
-        Fc_prev=z, Fh_prev=z, Fb_prev=z, Fa_prev=z,
+        pH_H_hist=jnp.array([pH_H_init, pH_H_init, pH_H_init], dtype=fdtype),
+        T_hist=jnp.array([T_init, T_init, T_init], dtype=fdtype),
+        Fc_prev=flow_init, Fh_prev=flow_init, Fb_prev=z, Fa_prev=z,
         muX_buf=jnp.zeros(MUX_HISTORY_LENGTH, dtype=fdtype),
         muX_ptr=jnp.int32(0),
         PAA_pred_hist=jnp.zeros(4, dtype=fdtype),
         PAA_true_hist=jnp.zeros(4, dtype=fdtype),
         raman_key=key,
         prev_raman_spec=jnp.zeros(spec_n, dtype=fdtype),
-        k=jnp.int32(0),
+        k=jnp.int32(1),
     )
 
 
