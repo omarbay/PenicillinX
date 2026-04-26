@@ -15,7 +15,9 @@ SBC provides time-based setpoint profiles for manipulated variables:
 from __future__ import annotations
 
 from typing import Dict, NamedTuple
+import jax
 import jax.numpy as jnp
+import numpy as np
 
 
 class SBCRecipes(NamedTuple):
@@ -241,3 +243,67 @@ def get_sbc_inputs(
         "Fw": get_fw_setpoint(k, recipes),
         "Fpaa": get_fpaa_setpoint(k, recipes),
     }
+
+
+# --- JAX-friendly SBC tables (added by jit-step-refactor) ----------------
+
+
+class SBCTable(NamedTuple):
+    times_steps: jax.Array  # sorted MATLAB step indices (breakpoints)
+    Fs:          jax.Array
+    Fg:          jax.Array
+    Foil:        jax.Array
+    pressure:    jax.Array
+    F_discharge: jax.Array  # already negated (MATLAB convention)
+    Fw:          jax.Array
+    Fpaa:        jax.Array
+
+
+class SBCInputs(NamedTuple):
+    Fs:          jax.Array
+    Fg:          jax.Array
+    Foil:        jax.Array
+    pressure:    jax.Array
+    F_discharge: jax.Array
+    Fw:          jax.Array
+    Fpaa:        jax.Array
+
+
+def _stack_recipe(recipe: Dict[float, float], all_times: np.ndarray) -> np.ndarray:
+    """Resample a recipe dict onto the unified breakpoint grid using
+    MATLAB-faithful staircase semantics: at each grid breakpoint t, the
+    value is recipe[smallest_recipe_time >= t]. This matches the existing
+    Python loop in get_setpoint_from_recipe().
+    """
+    sorted_times = sorted(recipe.keys())
+    out = np.empty_like(all_times, dtype=np.float32)
+    for i, t in enumerate(all_times):
+        v = recipe[sorted_times[-1]]
+        for rt in sorted_times:
+            if t <= rt:
+                v = recipe[rt]
+                break
+        out[i] = v
+    return out
+
+
+def _build_default_sbc_table() -> SBCTable:
+    r = DEFAULT_RECIPES
+    all_times = np.array(sorted(set().union(
+        r.Fs.keys(), r.Fg.keys(), r.Foil.keys(), r.pressure.keys(),
+        r.F_discharge.keys(), r.Fw.keys(), r.Fpaa.keys(),
+    )), dtype=np.float32)
+    fdis = _stack_recipe(r.F_discharge, all_times)
+    return SBCTable(
+        times_steps=jnp.asarray(all_times),
+        Fs=jnp.asarray(_stack_recipe(r.Fs, all_times)),
+        Fg=jnp.asarray(_stack_recipe(r.Fg, all_times)),
+        Foil=jnp.asarray(_stack_recipe(r.Foil, all_times)),
+        pressure=jnp.asarray(_stack_recipe(r.pressure, all_times)),
+        F_discharge=jnp.asarray(-fdis),  # negate to MATLAB convention
+        Fw=jnp.asarray(_stack_recipe(r.Fw, all_times)),
+        Fpaa=jnp.asarray(_stack_recipe(r.Fpaa, all_times)),
+    )
+
+
+DEFAULT_SBC_TABLE: SBCTable = _build_default_sbc_table()
