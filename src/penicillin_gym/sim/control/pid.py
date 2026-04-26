@@ -36,7 +36,7 @@ def pid_controller(
     """Incremental PID controller with derivative on PV.
 
     Implements the control law:
-        u_k = u_{k-1} + K_p * [e_k - e_{k-1} + e_k*h/T_i + T_d/h*(y_k - 2*y_{k-1} + y_{k-2})]
+        u_k = u_{k-1} + K_p * [e_k - e_{k-1} + e_k*h/T_i - T_d/h*(y_k - 2*y_{k-1} + y_{k-2})]
 
     Direct port of MATLAB PIDSimple3.m.
 

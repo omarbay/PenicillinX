@@ -253,3 +253,174 @@ class TestFault0:
             assert r.fb == NOM_FB
             assert r.fc == NOM_FC
             assert not r.any_active
+
+
+# ---------------------------------------------------------------------------
+# Fault 6 — all of types 1-5 applied simultaneously
+# ---------------------------------------------------------------------------
+
+class TestFault6:
+    """Fault type 6 activates all fault windows from types 1-5 simultaneously.
+
+    At k=500: fault 1 (Fg=20, window [500,550]) and fault 2 (pressure=2,
+    window [500,520]) are both active, while faults 3/4/5 are not in window.
+    """
+    FT = 6
+
+    def test_k500_fg_and_pressure_overridden(self):
+        """At k=500, fault 1 and fault 2 windows are both active."""
+        r = _call(self.FT, 500)
+        assert r.fg == 20.0, f"Fault 6: Fg should be 20.0 at k=500 (fault-1 window)"
+        assert r.pressure == 2.0, f"Fault 6: pressure should be 2.0 at k=500 (fault-2 window)"
+        assert r.any_active
+
+    def test_k500_non_active_vars_unchanged(self):
+        """At k=500, faults 3/4/5 are not in window so Fs, Fb, Fc unchanged."""
+        r = _call(self.FT, 500)
+        assert r.fs == NOM_FS, "Fault 6: Fs should be nominal at k=500 (no fault-3 window)"
+        assert r.fb == NOM_FB, "Fault 6: Fb should be nominal at k=500 (no fault-4 window)"
+        assert r.fc == NOM_FC, "Fault 6: Fc should be nominal at k=500 (no fault-5 window)"
+
+    def test_k400_fc_overridden(self):
+        """At k=400, fault 5 window [350,450] is active (Fc=2) and fault 4 window [400,420] is active (Fb=5)."""
+        r = _call(self.FT, 400)
+        assert r.fc == 2.0, "Fault 6: Fc should be 2.0 at k=400 (fault-5 window)"
+        assert r.fb == 5.0, "Fault 6: Fb should be 5.0 at k=400 (fault-4 window)"
+        assert r.any_active
+
+    def test_k100_fg_and_fs_overridden(self):
+        """At k=100, fault 1 window [100,120] (Fg=20) and fault 3 window [100,150] (Fs=2) both active."""
+        r = _call(self.FT, 100)
+        assert r.fg == 20.0, "Fault 6: Fg should be 20.0 at k=100 (fault-1 window)"
+        assert r.fs == 2.0, "Fault 6: Fs should be 2.0 at k=100 (fault-3 window)"
+        assert r.any_active
+
+    def test_outside_all_windows_no_fault(self):
+        """At k=200, no fault 1-5 window is active."""
+        r = _call(self.FT, 200)
+        assert r.fg == NOM_FG
+        assert r.pressure == NOM_PRESSURE
+        assert r.fs == NOM_FS
+        assert r.fb == NOM_FB
+        assert r.fc == NOM_FC
+        assert not r.any_active
+
+    def test_no_sensor_errors(self):
+        """Fault type 6 is actuator-only; sensor errors should be 0."""
+        r = _call(self.FT, 500)
+        assert r.t_error == 0.0
+        assert r.ph_error == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Fault 7 — temperature sensor drift (0 → +0.4 K ramp over k=200-800)
+# ---------------------------------------------------------------------------
+
+class TestFault7:
+    """Sensor drift: T_error ramps from 0 at k=200 to 0.4 at k=800, holds after."""
+    FT = 7
+    T_DRIFT_MAX = 0.4
+    RAMP_START = 200
+    RAMP_END = 800
+    RAMP_SPAN = 600.0
+
+    def test_before_ramp_no_error(self):
+        """Before k=RAMP_START, T_error is 0."""
+        for k in [0, 100, 200]:
+            r = _call(self.FT, k)
+            assert r.t_error == 0.0, f"Fault 7: T_error should be 0.0 at k={k}"
+            assert not r.any_active
+
+    def test_during_ramp_partial_error(self):
+        """During ramp, T_error is > 0 and < T_DRIFT_MAX."""
+        k = 500  # midpoint of ramp
+        r = _call(self.FT, k)
+        expected = self.T_DRIFT_MAX * (k - self.RAMP_START) / self.RAMP_SPAN
+        assert r.t_error == pytest.approx(expected), f"Fault 7: T_error mismatch at k={k}"
+        assert r.t_error > 0.0
+        assert r.t_error < self.T_DRIFT_MAX
+        assert r.any_active
+
+    def test_at_ramp_end_max_error(self):
+        """At k=RAMP_END, T_error equals T_DRIFT_MAX."""
+        r = _call(self.FT, self.RAMP_END)
+        assert r.t_error == pytest.approx(self.T_DRIFT_MAX)
+        assert r.any_active
+
+    def test_after_ramp_max_error(self):
+        """After k=RAMP_END, T_error holds at T_DRIFT_MAX."""
+        for k in [801, 1000, 1400]:
+            r = _call(self.FT, k)
+            assert r.t_error == pytest.approx(self.T_DRIFT_MAX), f"Fault 7: T_error should be max at k={k}"
+            assert r.any_active
+
+    def test_no_actuator_overrides(self):
+        """Fault 7 only affects sensor; actuator values pass through unchanged."""
+        r = _call(self.FT, 500)
+        assert r.fg == NOM_FG
+        assert r.pressure == NOM_PRESSURE
+        assert r.fs == NOM_FS
+        assert r.fb == NOM_FB
+        assert r.fc == NOM_FC
+
+    def test_ph_error_zero(self):
+        """Fault 7 should not affect pH sensor."""
+        r = _call(self.FT, 500)
+        assert r.ph_error == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Fault 8 — pH sensor drift (0 → +0.1 ramp over k=200-800)
+# ---------------------------------------------------------------------------
+
+class TestFault8:
+    """Sensor drift: pH_error ramps from 0 at k=200 to 0.1 at k=800, holds after."""
+    FT = 8
+    PH_DRIFT_MAX = 0.1
+    RAMP_START = 200
+    RAMP_END = 800
+    RAMP_SPAN = 600.0
+
+    def test_before_ramp_no_error(self):
+        """Before k=RAMP_START, pH_error is 0."""
+        for k in [0, 100, 200]:
+            r = _call(self.FT, k)
+            assert r.ph_error == 0.0, f"Fault 8: pH_error should be 0.0 at k={k}"
+            assert not r.any_active
+
+    def test_during_ramp_partial_error(self):
+        """During ramp, pH_error is > 0 and < PH_DRIFT_MAX."""
+        k = 500  # midpoint of ramp
+        r = _call(self.FT, k)
+        expected = self.PH_DRIFT_MAX * (k - self.RAMP_START) / self.RAMP_SPAN
+        assert r.ph_error == pytest.approx(expected), f"Fault 8: pH_error mismatch at k={k}"
+        assert r.ph_error > 0.0
+        assert r.ph_error < self.PH_DRIFT_MAX
+        assert r.any_active
+
+    def test_at_ramp_end_max_error(self):
+        """At k=RAMP_END, pH_error equals PH_DRIFT_MAX."""
+        r = _call(self.FT, self.RAMP_END)
+        assert r.ph_error == pytest.approx(self.PH_DRIFT_MAX)
+        assert r.any_active
+
+    def test_after_ramp_max_error(self):
+        """After k=RAMP_END, pH_error holds at PH_DRIFT_MAX."""
+        for k in [801, 1000, 1400]:
+            r = _call(self.FT, k)
+            assert r.ph_error == pytest.approx(self.PH_DRIFT_MAX), f"Fault 8: pH_error should be max at k={k}"
+            assert r.any_active
+
+    def test_no_actuator_overrides(self):
+        """Fault 8 only affects sensor; actuator values pass through unchanged."""
+        r = _call(self.FT, 500)
+        assert r.fg == NOM_FG
+        assert r.pressure == NOM_PRESSURE
+        assert r.fs == NOM_FS
+        assert r.fb == NOM_FB
+        assert r.fc == NOM_FC
+
+    def test_t_error_zero(self):
+        """Fault 8 should not affect temperature sensor."""
+        r = _call(self.FT, 500)
+        assert r.t_error == 0.0
