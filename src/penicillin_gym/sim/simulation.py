@@ -250,12 +250,19 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
         fault_ref = jnp.where(x["fault_flag"], 1.0, 0.0)
 
         # ---- mu_X decline protection ----
-        # Reconstruct temporal order from circular buffer (oldest at [0])
-        muX_hist = jnp.roll(muX_buf, -muX_ptr)
-        muX_diffs = jnp.diff(muX_hist)
-        n_declining = jnp.sum(muX_diffs < 0)
-        should_reduce = (k > MUX_REDUCTION_STEP_THRESHOLD) & (n_declining >= MUX_DECLINING_COUNT_THRESHOLD)
-        mux_max = jnp.where(should_reduce, muX_hist[-2] * 5.0, mux_max)
+        # Mirrors MATLAB indpensim.m:182-201 (commit 4aea468). See
+        # api._apply_mux_decline_protection for the full reference. The
+        # eager (numpy) and JIT (jnp) paths share semantics: gated by
+        # Inhib in {1, 2}, kick uses muX_hist[-1] (most-recent past value
+        # = MATLAB X.mu_X_calc.y(k-1)).
+        # `inhib_flag` is a static argname → Python branch is fine here.
+        if inhib_flag in (1, 2):
+            # Reconstruct temporal order from circular buffer (oldest at [0])
+            muX_hist = jnp.roll(muX_buf, -muX_ptr)
+            muX_diffs = jnp.diff(muX_hist)
+            n_declining = jnp.sum(muX_diffs < 0)
+            should_reduce = (k > MUX_REDUCTION_STEP_THRESHOLD) & (n_declining >= MUX_DECLINING_COUNT_THRESHOLD)
+            mux_max = jnp.where(should_reduce, muX_hist[-1] * 5.0, mux_max)
 
         # ---- Reset mu_P_calc / mu_X_calc to 0 ----
         state_arr_step = state_arr.at[StateIndex.mu_P_calc].set(0.0)

@@ -86,6 +86,56 @@ from penicillin_gym.sim.sensors.pls import pls_step_filtered
 from penicillin_gym.sim.control.paa_pi import compute_fpaa, resolve_paa_config
 
 
+def _apply_mux_decline_protection(
+    *,
+    muX_hist: np.ndarray,
+    mux_max_default: float,
+    k: int,
+    inhib_flag: int,
+) -> float:
+    """Compute mux_max for the next ODE step, applying MATLAB's mu_X decline kick.
+
+    Mirrors IndPenSim_V2.01/indpensim.m lines 182-201 (commit 4aea468)::
+
+        if Ctrl_flags.Inhib ==1 || Ctrl_flags.Inhib ==2
+            if k > 65
+                a1 = diff(X.mu_X_calc.y((k-65:k-1),1));
+                a2 = a1<0;
+                if sum(a2) >= 63
+                    p(2) = X.mu_X_calc.y(k-1).*5;
+                end
+            end
+        end
+
+    `p(2)` is `mux_max` (Parameter_list.m:5). `X.mu_X_calc.y(k-1)` is the
+    most-recent past value, i.e. ``muX_hist[-1]`` once the buffer is in
+    temporal order with the newest sample at the end.
+
+    The misleading naming (``MUX_REDUCTION_*``, comments saying "reduce")
+    is inherited verbatim from the MATLAB upstream — the operation is a
+    5x kick, not a reduction. See docs comment in :file:`constants.py`.
+
+    Args:
+        muX_hist: 1-D array of past mu_X values in temporal order
+            (oldest at index 0, newest at index -1).
+        mux_max_default: ``params.mux_max`` to return when no kick fires.
+        k: Current step index (1-indexed).
+        inhib_flag: ``ctrl_flags.Inhib`` (0=off, 1=DO2/T/pH, 2=full).
+
+    Returns:
+        ``mux_max`` to use for this step's ODE integration.
+    """
+    if inhib_flag not in (1, 2):
+        return mux_max_default
+    if k <= MUX_REDUCTION_STEP_THRESHOLD:
+        return mux_max_default
+    diffs = np.diff(muX_hist)
+    n_declining = int(np.sum(diffs < 0))
+    if n_declining < MUX_DECLINING_COUNT_THRESHOLD:
+        return mux_max_default
+    return float(muX_hist[-1]) * 5.0
+
+
 @dataclass
 class SimulationConfig:
     """Configuration for a batch simulation.
@@ -1298,14 +1348,15 @@ def step_simulation(
         Fb = float(final_inputs.Fb)
         Fa = float(final_inputs.Fa)
 
-    # mu_X decline protection (replicates _scan_core logic)
+    # mu_X decline protection (replicates _scan_core logic).
+    # See _apply_mux_decline_protection for MATLAB indpensim.m:182-201 parity.
     muX_hist = stepper.muX_hist.copy()
-    mux_max = float(params.mux_max)
-    if k > MUX_REDUCTION_STEP_THRESHOLD:
-        diffs = np.diff(muX_hist)
-        n_declining = int(np.sum(diffs < 0))
-        if n_declining >= MUX_DECLINING_COUNT_THRESHOLD:
-            mux_max = float(muX_hist[-2]) * 5.0
+    mux_max = _apply_mux_decline_protection(
+        muX_hist=muX_hist,
+        mux_max_default=float(params.mux_max),
+        k=k,
+        inhib_flag=int(ctrl_flags.Inhib),
+    )
 
     # Reset mu_P_calc / mu_X_calc to 0 (replicates _scan_core lines 239-241)
     state = eqx.tree_at(lambda s: s.mu_P_calc, state, jnp.array(0.0))
