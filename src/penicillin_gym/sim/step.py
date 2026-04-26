@@ -187,21 +187,26 @@ def init_stepper(
 
     Random IC sampling and PRNG seeding live in api.create_stepper (host-side).
     """
-    z      = jnp.float32(0.0)
+    # Match the dtype of the simulation state (typically the JAX default
+    # float, which flips between f32 and f64 with jax_enable_x64). This is
+    # what scan_body's carry uses (no dtype pinning), so step() must too,
+    # otherwise Gate 1 parity breaks when x64 is enabled.
+    fdtype = state0.to_array().dtype
+    z      = jnp.asarray(0.0, dtype=fdtype)
     spec_n = WAVENUMBER_MAX if raman_enabled else 0
     key    = raman_key if raman_key is not None else jnp.zeros(2, dtype=jnp.uint32)
     return StepperState(
         state=state0,
         params=params,
-        pH_H_hist=jnp.zeros(3, dtype=jnp.float32),
-        T_hist=jnp.zeros(3, dtype=jnp.float32),
+        pH_H_hist=jnp.zeros(3, dtype=fdtype),
+        T_hist=jnp.zeros(3, dtype=fdtype),
         Fc_prev=z, Fh_prev=z, Fb_prev=z, Fa_prev=z,
-        muX_buf=jnp.zeros(MUX_HISTORY_LENGTH, dtype=jnp.float32),
+        muX_buf=jnp.zeros(MUX_HISTORY_LENGTH, dtype=fdtype),
         muX_ptr=jnp.int32(0),
-        PAA_pred_hist=jnp.zeros(4, dtype=jnp.float32),
-        PAA_true_hist=jnp.zeros(4, dtype=jnp.float32),
+        PAA_pred_hist=jnp.zeros(4, dtype=fdtype),
+        PAA_true_hist=jnp.zeros(4, dtype=fdtype),
         raman_key=key,
-        prev_raman_spec=jnp.zeros(spec_n, dtype=jnp.float32),
+        prev_raman_spec=jnp.zeros(spec_n, dtype=fdtype),
         k=jnp.int32(0),
     )
 
