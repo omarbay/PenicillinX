@@ -495,10 +495,11 @@ def step(
             jnp.zeros(WAVENUMBER_MAX, dtype=spec_computed.dtype),
         )
 
-        # PLS uses prev_raman_spec (j = k-1 lag); MA filter for k > 20
+        # PLS uses prev_raman_spec (j = k-1 lag); MA filter for i >= 21 (scan_body
+        # convention; i = k - 1 since k is MATLAB 1-indexed).
         paa_raw = pls_step(stepper.prev_raman_spec)
         paa_ma  = (paa_raw + stepper.PAA_pred_hist[0] + stepper.PAA_pred_hist[1]) / 3.0
-        paa_filtered = jnp.where(k > 20, paa_ma, paa_raw)
+        paa_filtered = jnp.where(k > 21, paa_ma, paa_raw)
         paa_pred_now = jnp.where(i >= 11, paa_filtered, jnp.array(0.0, dtype=paa_filtered.dtype))
     else:
         new_raman_key = stepper.raman_key
