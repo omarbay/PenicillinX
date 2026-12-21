@@ -159,9 +159,14 @@ def solve_step(
         stepsize_controller=stepsize_controller,
         saveat=diffrax.SaveAt(t1=True),
         max_steps=ADAPTIVE_SOLVER_MAX_STEPS if solver_type != "euler" else EULER_SOLVER_MAX_STEPS,
+        throw=False,  # return on solver failure instead of raising (survives jit/vmap)
     )
 
-    # Extract final state and apply clamping
+    # Flag a failed (or NaN) solve as inf so callers can detect and mask just that
+    # batch; under vmap/scan a raised error would kill the whole batch. NaN -> inf
+    # because obs scalers clip inf safely but propagate NaN.
     y_final = solution.ys[-1]
+    failed = solution.result != diffrax.RESULTS.successful
+    y_final = jnp.where(failed | jnp.isnan(y_final), jnp.inf, y_final)
     y_clamped = _clamp_state(y_final)
     return SimulationState.from_array(y_clamped)

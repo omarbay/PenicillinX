@@ -49,9 +49,6 @@ docs = [
     "mkdocs-material>=9.0.0",
     "mkdocstrings[python]>=0.24.0",
 ]
-mcp = [
-    "mcp>=1.0.0",
-]
 
 [project.urls]
 Homepage = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator"
