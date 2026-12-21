@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 from typing import Dict, Optional, Tuple
 
+import equinox as eqx
+import jax.numpy as jnp
 import pandas as pd
 
 logger = logging.getLogger(__name__)
@@ -171,6 +173,7 @@ class FermentationEnv:
             # step (ips.m discharge_logic parity), overriding the discharge
             # for this step.
             step_feed_ovr = feed_ovr
+            step_inputs = inputs
             if self._overflow_discharge:
                 V = float(self._stepper.state.V)
                 if V >= self._discharge_on_L:
@@ -178,11 +181,22 @@ class FermentationEnv:
                 elif V <= self._discharge_off_L:
                     self._discharging = False
                 f_dis = -self._discharge_rate if self._discharging else 0.0
-                step_feed_ovr = {**(feed_ovr or {}), "F_discharge": f_dis}
+                if step_inputs is None:
+                    # Recipe path: step_simulation merges feed_overrides.
+                    step_feed_ovr = {**(feed_ovr or {}), "F_discharge": f_dis}
+                else:
+                    # Direct actuator path: step_simulation ignores
+                    # feed_overrides entirely, so the override has to go onto
+                    # ControlInputs.Fremoved. Writing it to feed_overrides here
+                    # discharged nothing while still counting the broth as
+                    # removed.
+                    step_inputs = eqx.tree_at(
+                        lambda ci: ci.Fremoved, step_inputs, jnp.asarray(f_dis)
+                    )
             try:
                 self._stepper = step_simulation(
                     self._stepper,
-                    inputs=inputs,
+                    inputs=step_inputs,
                     use_pid=use_pid,
                     T_setpoint=T_sp,
                     pH_setpoint=pH_sp,
