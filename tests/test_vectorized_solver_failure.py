@@ -6,6 +6,7 @@ diffeqsolve(throw=True) one batch exceeding max_steps raised _EquinoxRuntimeErro
 and killed the whole batch. Fix: throw=False + flag failed/NaN solves as inf.
 """
 import jax
+import pytest
 import jax.numpy as jnp
 
 from penicillin_gym.sim.core import solver as solver_mod
@@ -44,3 +45,37 @@ def test_vmapped_solve_failure_does_not_kill_batch(monkeypatch):
     assert out.shape[0] == 8
     assert not bool(jnp.isnan(out).any())
     assert bool((~jnp.isfinite(out)).any())
+
+
+# --- the eager single-stream path keeps raising -------------------------------
+#
+# throw=False is required so a blow-up inside vmap flags one lane instead of
+# killing the batch. But step_simulation is the eager path, and callers there
+# have always used the exception to drive retry-and-fallback logic. If the
+# failure leaks through as inf, a drain loop reading `volume > heel` spins
+# forever on inf > heel.
+
+def test_step_simulation_still_raises_on_solver_failure(monkeypatch):
+    from penicillin_gym.sim.api import create_stepper, step_simulation
+
+    stepper = create_stepper(seed=0)
+    monkeypatch.setattr(solver_mod, "ADAPTIVE_SOLVER_MAX_STEPS", 4)
+
+    with pytest.raises(ValueError, match="non-finite state"):
+        step_simulation(stepper)
+
+
+def test_eager_failure_never_returns_inf_state(monkeypatch):
+    """The caller must never see an inf volume; it must see the exception."""
+    from penicillin_gym.sim.api import create_stepper, step_simulation
+
+    stepper = create_stepper(seed=0)
+    monkeypatch.setattr(solver_mod, "ADAPTIVE_SOLVER_MAX_STEPS", 4)
+
+    try:
+        out = step_simulation(stepper)
+    except ValueError:
+        return  # the contract
+    assert bool(jnp.isfinite(out.state.to_array()).all()), (
+        "step_simulation returned a non-finite state instead of raising"
+    )

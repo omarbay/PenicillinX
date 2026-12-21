@@ -1403,6 +1403,21 @@ def step_simulation(
         ode_atol=stepper.config.ode_atol,
     )
 
+    # solve_step runs with diffrax throw=False so that a blow-up inside
+    # jit/vmap flags one lane as inf instead of killing every batch. This is
+    # the eager single-stream path, where callers have always relied on an
+    # exception to drive retry-and-fallback logic (see
+    # tests/test_solver_crashes.py). Turn the inf back into the exception
+    # those callers expect; without it the state silently becomes inf and a
+    # drain loop reading `volume > heel` never terminates.
+    if not bool(jnp.isfinite(new_state.to_array()).all()):
+        raise ValueError(
+            f"ODE solve failed at step {k} (t={t_start:.3f}-{t_end:.3f} h): "
+            f"the solver returned a non-finite state, most likely by exceeding "
+            f"max_steps. Try a smaller step, a gentler actuator setting, or a "
+            f"different solver."
+        )
+
     # Update PID history
     new_pH_H = float(new_state.pH_H)
     new_T = float(new_state.T)
