@@ -124,9 +124,9 @@ class Action:
     fs_feed_rate: Optional[float] = None  # Substrate [L/h], 0-200
     fg_aeration: Optional[float] = None  # Aeration [m³/min], 0-100
     foil_rate: Optional[float] = None  # Oil [L/h], 0-50
-    fpaa_rate: Optional[float] = None  # PAA [L/h], 0-20
+    fpaa_rate: Optional[float] = None  # PAA [L/h], 0-150
     fw_water: Optional[float] = None  # Water [L/h], 0-1000
-    pressure: Optional[float] = None  # Head pressure [bar], 0.5-2.0
+    pressure: Optional[float] = None  # Head pressure [bar], 0-1.2
     t_setpoint: Optional[float] = None  # Temperature target [K]
     ph_setpoint: Optional[float] = None  # pH target
     fremoved: Optional[float] = None  # Harvest rate [L/h], 0-5000
@@ -152,9 +152,9 @@ ACTION_SPACE_INFO = {
     "fs_feed_rate": {"min": 0, "max": 200, "unit": "L/h", "desc": "Substrate (glucose) feed rate"},
     "fg_aeration": {"min": 0, "max": 100, "unit": "m3/min", "desc": "Aeration rate"},
     "foil_rate": {"min": 0, "max": 50, "unit": "L/h", "desc": "Oil feed rate"},
-    "fpaa_rate": {"min": 0, "max": 20, "unit": "L/h", "desc": "Phenylacetic acid feed rate"},
+    "fpaa_rate": {"min": 0, "max": 150, "unit": "L/h", "desc": "Phenylacetic acid feed rate"},
     "fw_water": {"min": 0, "max": 1000, "unit": "L/h", "desc": "Water injection rate"},
-    "pressure": {"min": 0.5, "max": 2.0, "unit": "bar", "desc": "Vessel head pressure"},
+    "pressure": {"min": 0.0, "max": 1.2, "unit": "bar", "desc": "Vessel head pressure"},
     "t_setpoint": {"min": 293, "max": 308, "unit": "K", "desc": "Temperature setpoint"},
     "ph_setpoint": {"min": 5.0, "max": 8.0, "unit": "", "desc": "pH setpoint"},
     "fremoved": {"min": -5000, "max": 0, "unit": "L/h", "desc": "Product harvest rate (negative = outflow)"},
