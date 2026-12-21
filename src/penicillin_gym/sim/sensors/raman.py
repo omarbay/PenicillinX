@@ -62,7 +62,8 @@ def load_reference_spectrum() -> Float[Array, "2200"]:
     `IndPenSim_V2.01/reference_Specra.txt` (column 2, first 2200 rows).
     """
     arr = np.load(DATA_DIR / "reference_spectra.npy")
-    return jnp.asarray(arr, dtype=jnp.float64)
+    # Default float dtype: float64 only when x64 is on (see penicillin_gym.precision).
+    return jnp.asarray(arr, dtype=jnp.result_type(float))
 
 
 # -------- deterministic scaling coefficients (from Raman_Sim.m lines 18-32) --------
@@ -97,7 +98,7 @@ def raman_step_noise_free(
 
     Mirrors Raman_Sim.m with the random-walk noise term set to zero.
     """
-    w = jnp.arange(1, WAVENUMBER_MAX + 1, dtype=jnp.float64)
+    w = jnp.arange(1, WAVENUMBER_MAX + 1, dtype=jnp.result_type(float))
 
     P_s   = P / 40.0
     X_s   = X / 40.0

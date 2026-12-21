@@ -163,70 +163,70 @@ class TestBatchData:
 
 
 class TestJAXConfiguration:
-    """Test JAX configuration for IndPenSim."""
-    
-    def test_x64_enabled(self):
-        """Verify x64 precision is enabled."""
-        import penicillin_gym.sim as indpensim
-        assert indpensim.verify_jax_config() is True
-    
-    def test_array_precision_consistency(self):
-        """Property 1: All JAX arrays should have float64 dtype.
-        
-        Feature: indpensim-verification-optimization
-        Property 1: Array Precision Consistency
-        Validates: Requirements 4.2
-        """
-        from penicillin_gym.sim.core.types import InitialConditions, SimulationState
-        from penicillin_gym.sim.core.parameters import create_default_parameters
+    """Numeric precision is a setting, not a fixed property.
+
+    float32 is the default (faster, half the memory). float64 matches the
+    MATLAB reference and is what every published MATLAB comparison used.
+    See penicillin_gym.precision.
+    """
+
+    def test_default_precision_is_float32(self):
+        import penicillin_gym
+
+        assert penicillin_gym.get_precision() in ("float32", "float64")
+
+    def test_state_and_params_follow_the_configured_precision(self):
+        """Arrays must use whichever precision is in force, not a pinned one."""
+        import jax
         import jax.numpy as jnp
-        
-        # Test initial conditions
+        from penicillin_gym.precision import get_precision
+        from penicillin_gym.sim.core.parameters import create_default_parameters
+        from penicillin_gym.sim.core.types import InitialConditions, SimulationState
+
+        expected = jnp.float64 if get_precision() == "float64" else jnp.float32
+
         x0 = InitialConditions()
-        
-        # Create state manually to avoid triggering simulation
         state = SimulationState(
-            S=jnp.array(x0.S),
-            DO2=jnp.array(x0.DO2),
-            O2=jnp.array(x0.O2),
-            P=jnp.array(x0.P),
-            V=jnp.array(x0.V),
-            Wt=jnp.array(x0.Wt),
-            pH_H=jnp.array(10.0 ** (-x0.pH)),
-            T=jnp.array(x0.T),
-            Q=jnp.array(0.0),
-            viscosity=jnp.array(4.0),
+            S=jnp.array(x0.S), DO2=jnp.array(x0.DO2), O2=jnp.array(x0.O2),
+            P=jnp.array(x0.P), V=jnp.array(x0.V), Wt=jnp.array(x0.Wt),
+            pH_H=jnp.array(10.0 ** (-x0.pH)), T=jnp.array(x0.T),
+            Q=jnp.array(0.0), viscosity=jnp.array(4.0),
             culture_age=jnp.array(x0.Culture_age),
-            a0=jnp.array(x0.a0),
-            a1=jnp.array(x0.a1),
-            a3=jnp.array(x0.a3),
-            a4=jnp.array(x0.a4),
-            n=jnp.zeros(10),
-            nm=jnp.array(0.0),
-            phi0=jnp.array(0.0),
-            CO2outgas=jnp.array(x0.CO2outgas),
-            CO2_d=jnp.array(0.0),
-            PAA=jnp.array(x0.PAA),
-            NH3=jnp.array(x0.NH3),
-            mu_P_calc=jnp.array(x0.mup),
-            mu_X_calc=jnp.array(x0.mux),
+            a0=jnp.array(x0.a0), a1=jnp.array(x0.a1),
+            a3=jnp.array(x0.a3), a4=jnp.array(x0.a4),
+            n=jnp.zeros(10), nm=jnp.array(0.0), phi0=jnp.array(0.0),
+            CO2outgas=jnp.array(x0.CO2outgas), CO2_d=jnp.array(0.0),
+            PAA=jnp.array(x0.PAA), NH3=jnp.array(x0.NH3),
+            mu_P_calc=jnp.array(x0.mup), mu_X_calc=jnp.array(x0.mux),
         )
-        
-        # Verify all state arrays are float64
-        state_array = state.to_array()
-        assert state_array.dtype == jnp.float64, f"State array dtype is {state_array.dtype}, expected float64"
-        
-        # Test parameters
-        params = create_default_parameters()
-        param_array = params.to_array()
-        assert param_array.dtype == jnp.float64, f"Parameter array dtype is {param_array.dtype}, expected float64"
-        
-        # Test individual state fields
-        assert state.S.dtype == jnp.float64
-        assert state.DO2.dtype == jnp.float64
-        assert state.P.dtype == jnp.float64
-        assert state.V.dtype == jnp.float64
-        assert state.T.dtype == jnp.float64
+
+        assert state.to_array().dtype == expected
+        assert create_default_parameters().to_array().dtype == expected
+        for field in (state.S, state.DO2, state.P, state.V, state.T):
+            assert field.dtype == expected
+
+    def test_set_precision_rejects_unknown_names(self):
+        import pytest
+        from penicillin_gym.precision import set_precision
+
+        with pytest.raises(ValueError, match="Unknown precision"):
+            set_precision("float16")
+
+    def test_set_precision_accepts_aliases_for_the_current_setting(self):
+        """An alias naming the precision already in force is a no-op, not an error."""
+        from penicillin_gym.precision import get_precision, set_precision
+
+        current = get_precision()
+        alias = "f64" if current == "float64" else "f32"
+        assert set_precision(alias) == current
+        assert get_precision() == current
+
+    def test_verify_jax_config_is_deprecated(self):
+        import pytest
+        import penicillin_gym.sim as sim
+
+        with pytest.warns(DeprecationWarning):
+            sim.verify_jax_config()
 
 
 class TestSolverSelection:

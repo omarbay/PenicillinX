@@ -311,8 +311,11 @@ def _build_scan_output(
         spec_i = stepper.prev_raman_spec
         paa_pred_i = stepper.PAA_pred_hist[0]
     else:
-        spec_i = jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64)
-        paa_pred_i = jnp.array(0.0, dtype=jnp.float64)
+        # Follow the JAX default float dtype so these placeholders match the
+        # raman-enabled branch under both float32 and float64 (a pinned float64
+        # was silently truncated, with a warning, whenever x64 was off).
+        spec_i = jnp.zeros(WAVENUMBER_MAX)
+        paa_pred_i = jnp.asarray(0.0)
 
     return (state_ctrl_output, spec_i, paa_pred_i)
 
@@ -734,9 +737,9 @@ def prepare_scan_inputs(x0, h, T, params, ctrl_flags, disturbances, raman_key=No
         jnp.array(0, dtype=jnp.int32),   # muX write pointer
         jnp.array(1, dtype=jnp.int32),   # step counter k
         raman_key,
-        jnp.zeros(WAVENUMBER_MAX, dtype=jnp.float64),  # prev_spec
-        jnp.array(0.0, dtype=jnp.float64),             # paa_pred_1 (i-1)
-        jnp.array(0.0, dtype=jnp.float64),             # paa_pred_2 (i-2)
+        jnp.zeros(WAVENUMBER_MAX),  # prev_spec (default float dtype)
+        jnp.asarray(0.0),           # paa_pred_1 (i-1)
+        jnp.asarray(0.0),           # paa_pred_2 (i-2)
     )
 
     return carry_init, xs, t_ends, N, h_ode

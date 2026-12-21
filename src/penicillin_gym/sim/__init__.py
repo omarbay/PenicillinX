@@ -20,12 +20,22 @@ from penicillin_gym.sim.api import (
 
 
 def verify_jax_config() -> bool:
-    """Verify JAX is configured correctly for penicillin_gym.
+    """Deprecated. Reports whether float64 is in force.
 
-    Returns:
-        True if x64 precision is enabled, False otherwise.
+    This used to be read as "is JAX set up correctly?", but float32 is the
+    default and is correct for most use. Use
+    :func:`penicillin_gym.precision.get_precision` instead.
     """
-    return jax.config.jax_enable_x64
+    import warnings
+
+    warnings.warn(
+        "verify_jax_config() is deprecated; it only reports whether float64 "
+        "is enabled, which is not the default. Use "
+        "penicillin_gym.get_precision() instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return bool(jax.config.jax_enable_x64)
 
 
 __all__ = [

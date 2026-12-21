@@ -81,7 +81,8 @@ def load_pls_coefficients() -> Float[Array, "212"]:
     `IndPenSim_V2.01/PAA_PLS_model.mat` field `b`, row index 3 (MATLAB No_LV=4).
     """
     arr = np.load(DATA_DIR / "paa_pls_coeffs.npy")
-    return jnp.asarray(arr, dtype=jnp.float64)
+    # Default float dtype: float64 only when x64 is on (see penicillin_gym.precision).
+    return jnp.asarray(arr, dtype=jnp.result_type(float))
 
 
 def pls_step(spectrum: Float[Array, "2200"]) -> Float[Array, ""]:
