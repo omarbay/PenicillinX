@@ -56,3 +56,22 @@ def test_env_rejects_fpaa_above_the_matlab_limit():
     env.reset()
     with pytest.raises(ValueError, match="fpaa_rate"):
         env._validate_action(Action(fpaa_rate=150.1))
+
+
+def test_observation_reports_weight_distinct_from_volume():
+    """Wt is its own state; the observation used to report V as the weight."""
+    env = FermentationEnv(seed=0)
+    obs = env.reset()
+    assert hasattr(obs, "weight")
+    assert obs.weight > 0.0
+    assert obs.weight != pytest.approx(obs.volume), (
+        "weight equals volume; it is probably still reporting V"
+    )
+
+
+def test_observation_round_trips_weight():
+    env = FermentationEnv(seed=0)
+    obs = env.reset()
+    from penicillin_gym.env.schemas import Observation
+
+    assert Observation.from_dict(obs.to_dict()).weight == pytest.approx(obs.weight)

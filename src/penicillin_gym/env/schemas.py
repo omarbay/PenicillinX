@@ -26,6 +26,7 @@ class Observation:
     penicillin: float  # P [g/L]
     biomass: float  # X [g/L] (a0+a1+a3+a4)
     volume: float  # V [L]
+    weight: float  # Wt [kg] (broth weight; not equal to volume)
     temperature: float  # T [K]
     ph: float  # pH scale (converted from H+)
     viscosity: float  # [cP]
@@ -63,6 +64,7 @@ class Observation:
             penicillin=d["penicillin"],
             biomass=d["biomass"],
             volume=d["volume"],
+            weight=d.get("weight", d["volume"]),
             temperature=d["temperature"],
             ph=d["ph"],
             viscosity=d["viscosity"],
@@ -90,6 +92,7 @@ class Observation:
             "penicillin": self.penicillin,
             "biomass": self.biomass,
             "volume": self.volume,
+            "weight": self.weight,
             "temperature": self.temperature,
             "ph": self.ph,
             "viscosity": self.viscosity,

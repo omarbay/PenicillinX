@@ -1556,6 +1556,9 @@ def _stepper_obs_dict_with_inputs(
         "penicillin": float(state.P),
         "biomass": float(state.a0 + state.a1 + state.a3 + state.a4),
         "volume": float(state.V),
+        # Broth weight is its own state (Wt), not the volume. Reporting V as
+        # weight understated it by the broth density factor.
+        "weight": float(state.Wt),
         "temperature": float(state.T),
         "ph": -math.log10(max(float(state.pH_H), 1e-14)),
         "viscosity": float(state.viscosity),
