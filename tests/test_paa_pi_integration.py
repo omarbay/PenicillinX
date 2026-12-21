@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 
+from penicillin_gym.precision import get_precision
 from penicillin_gym.sim.api import (
     SimulationConfig,
     create_stepper,
@@ -187,12 +188,21 @@ class TestPaaRegressionFixtures:
         )
 
     def _check(self, name: str, **paa_kwargs):
-        path = self.FIXTURE_DIR / name
+        # One fixture per precision. These runs are seeded, and
+        # jax.random.normal returns different numbers for the same key at
+        # different dtypes, so a float32 run starts from a different random
+        # initial state than the float64 one. Comparing it against a float64
+        # fixture compares two different batches: measured that way, PAA_pred
+        # differs by 4.5 % and PAA by 9.4x on near-zero values, neither of
+        # which says anything about precision. Within one precision the run
+        # is deterministic, so each fixture keeps the original tight
+        # tolerances and still catches any real change.
+        path = self.FIXTURE_DIR / f"{name}_{get_precision()}.npz"
         out = self._run(**paa_kwargs)
         if os.environ.get("REGEN") == "1" or not path.exists():
             self.FIXTURE_DIR.mkdir(parents=True, exist_ok=True)
             np.savez(path, Fpaa=out[0], PAA=out[1], PAA_pred=out[2], P=out[3])
-            pytest.skip(f"Regenerated fixture {name}")
+            pytest.skip(f"Regenerated fixture {path.name}")
         ref = np.load(path)
         np.testing.assert_allclose(out[0], ref["Fpaa"], atol=1e-6, rtol=1e-5)
         np.testing.assert_allclose(out[1], ref["PAA"],  atol=1e-6, rtol=1e-5)
@@ -200,11 +210,11 @@ class TestPaaRegressionFixtures:
         np.testing.assert_allclose(out[3], ref["P"], atol=1e-6, rtol=1e-5)
 
     def test_paper_mode_default(self):
-        self._check("paper_mode_default.npz")
+        self._check("paper_mode_default")
 
     def test_matlab_parity_mode(self):
         self._check(
-            "matlab_parity.npz",
+            "matlab_parity",
             paa_setpoint=1200.0,
             paa_holdoff_h=10.0,
             paa_error_source="true",

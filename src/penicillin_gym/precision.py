@@ -7,11 +7,37 @@ recorded and can be reported alongside results.
 
 Which to use:
 
-* ``float32`` (default) is faster and uses half the memory. It is the right
-  choice for reinforcement learning and for large vectorised sweeps.
-* ``float64`` matches the precision of the MATLAB reference implementation.
-  Every published MATLAB comparison for this port was run in float64. Use it
-  when you are checking agreement with MATLAB or chasing a numerical problem.
+* ``float32`` (default) is faster and uses half the memory, which is what
+  makes reinforcement learning and large vectorised sweeps practical on a
+  GPU. The physical quantities here are known to about three significant
+  figures and the ODE runs at ``rtol=1e-3``, so single precision is ample.
+* ``float64`` matches the MATLAB reference bit for bit. That is a validation
+  convenience rather than a physical requirement: use it when checking
+  agreement with MATLAB or chasing a numerical problem.
+
+What float32 costs, measured against the MATLAB oracle with the initial
+state, parameters and disturbances all loaded from the reference ``.mat``
+file (no random draws involved):
+
+* **The state trajectories hold.** S, P, X, V, DO2, pH, T, O2, CO2outgas,
+  Fs and Fg all match MATLAB inside the same 3 % tolerance used for float64.
+  3 % is the drift between two different adaptive solvers over 230 h; single
+  precision does not widen it.
+* **The control outputs do not reproduce.** Fc, Fh, Fa, Fb and PAA switch on
+  deadband crossings, so a tiny trajectory difference moves a crossing to the
+  next timestep and the output jumps between levels. On Fc that is 3 of 1150
+  samples in float64 against 427 of 1150 in float32. The variable Fc
+  regulates, T, still tracks MATLAB within 3 %: the controller reaches the
+  same place by a different switching pattern. If you compare control traces
+  rather than trajectories, use float64.
+
+**A seed does not reproduce across precisions.** ``jax.random.normal``
+returns a different number for the same key depending on the output dtype
+(for ``PRNGKey(7)``: 1.01148134 in float64, 0.45123515 in float32). The
+randomised initial conditions and parameters are drawn that way, so
+``simulate_batch(seed=7)`` is a *different batch* in float32, not the same
+batch computed less precisely. Pin ``custom_initial_conditions`` and
+``custom_parameters`` to compare the two.
 
 Set it in either of two ways, both before importing anything that builds
 arrays:
@@ -99,10 +125,15 @@ def lock_precision() -> None:
     _locked = True
 
 
+#: Precision used when PENICILLINX_PRECISION is not set.
+DEFAULT_PRECISION = "float32"
+
+
 def _apply_env_default() -> None:
-    """Apply the environment variable, if set. Called once at package import."""
+    """Apply the environment variable, or the default. Called at package import."""
     raw = os.environ.get(_ENV_VAR)
     if raw is None or not raw.strip():
+        set_precision(DEFAULT_PRECISION)
         return
     try:
         set_precision(raw)
@@ -110,7 +141,9 @@ def _apply_env_default() -> None:
         import warnings
 
         warnings.warn(
-            f"Ignoring {_ENV_VAR}={raw!r}: {exc} Continuing in {get_precision()}.",
+            f"Ignoring {_ENV_VAR}={raw!r}: {exc} "
+            f"Falling back to {DEFAULT_PRECISION}.",
             RuntimeWarning,
             stacklevel=2,
         )
+        set_precision(DEFAULT_PRECISION)

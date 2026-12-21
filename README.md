@@ -43,25 +43,46 @@ obs, reward, done, info = env.step(Action(fs_feed_rate=80.0, n_steps=5))
 
 ## Precision
 
-Simulations run in **float32** by default: faster, half the memory, and the
-right choice for reinforcement learning and large sweeps.
-
-**float64** matches the precision of the MATLAB reference, and every published
-MATLAB comparison for this port was made in float64. Use it when checking
-agreement with MATLAB or chasing a numerical problem.
+Simulations run in **float32** by default: faster, half the memory, and what
+makes RL and large vectorised sweeps practical on a GPU. **float64** matches
+the MATLAB reference and is one variable away:
 
 ```bash
 PENICILLINX_PRECISION=float64 python my_script.py
 ```
 
 ```python
-from penicillin_gym import set_precision, get_precision
-set_precision("float64")      # before the first simulation
-print(get_precision())
+from penicillin_gym.precision import set_precision
+set_precision("float64")        # must run before anything builds an array
 ```
 
-JAX fixes the float width before the first array is built, so set it first.
-`set_precision()` refuses a change that would mix the two.
+### What float32 costs
+
+Measured against the MATLAB oracle with the initial state, parameters and
+disturbances loaded from the reference `.mat` file, so no random draws are
+involved:
+
+| | float64 | float32 |
+|---|---|---|
+| State channels vs MATLAB (S, P, X, V, DO2, pH, T, O2, CO2, Fs, Fg) | within 3 % | within 3 % |
+| Control output `Fc` samples differing from MATLAB | 3 / 1150 | 427 / 1150 |
+
+The state trajectories hold. The control outputs do not reproduce: `Fc`,
+`Fh`, `Fa`, `Fb` and `PAA` switch on deadband crossings, so a tiny
+trajectory difference moves a crossing to the next timestep and the output
+jumps between levels. `T`, the variable `Fc` regulates, still tracks MATLAB
+within 3 % — the controller reaches the same place by a different switching
+pattern. Use float64 if you compare control traces rather than trajectories.
+
+### A seed does not reproduce across precisions
+
+`jax.random.normal` returns a different number for the same key depending on
+the output dtype — for `PRNGKey(7)`, 1.01148134 in float64 against
+0.45123515 in float32. The randomised initial conditions and parameters are
+drawn that way, so `simulate_batch(seed=7)` is a *different batch* in
+float32, not the same one computed less precisely. Pin
+`custom_initial_conditions` and `custom_parameters` to compare like with
+like.
 
 ## What it models
 
@@ -105,12 +126,19 @@ pg.simulate_batch(batch_length=230.0, seed=0, ph_pid_mode="corrected")
 ## Running the tests
 
 ```bash
-pytest -q                                      # float64, the default for tests
-PENICILLINX_PRECISION=float32 pytest -q        # skips the MATLAB-parity tests
+pytest -q                                   # float64
+PENICILLINX_PRECISION=float32 pytest -q     # float32, the shipped default
 ```
 
-Tests marked `requires_float64` compare against MATLAB output and are skipped
-in float32.
+CI runs both. The MATLAB-parity tests run in both precisions, at tolerances
+that follow the precision in force (`tests/precision_tol.py`) rather than
+float64 tolerances that single precision cannot meet.
+
+Three modules stay float64-only, marked `requires_float64` and skipped in
+float32: `test_pls.py`, `test_pls_filtered.py` and `test_raman.py`. They
+build their inputs as float64 on purpose and check analytic identities at
+`rtol=1e-12`, a thousand times finer than float32 represents. They are unit
+tests of numerical kernels, not of the simulator.
 
 ## Licence
 

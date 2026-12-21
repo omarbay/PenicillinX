@@ -17,14 +17,14 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.11", "3.12"]
-        precision: ["float64"]
+        precision: ["float32"]
         include:
-          # The default precision needs its own run. Until September 2026 every
-          # test module turned x64 on at import, so the float32 default -- what
-          # most users actually get -- was never exercised. See
-          # tests/conftest.py and penicillin_gym.precision.
+          # float32 is the shipped default, so it runs on every Python here.
+          # float64 gets one job: it is what the MATLAB comparisons were made
+          # in, and the three kernel modules in tests/conftest.py can only run
+          # there. See also tests/precision_tol.py.
           - python: "3.12"
-            precision: "float32"
+            precision: "float64"
 
     env:
       PENICILLINX_PRECISION: ${{ matrix.precision }}

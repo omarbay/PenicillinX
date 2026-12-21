@@ -30,6 +30,7 @@ class TestBatchDataRamanFields:
 
 
 from penicillin_gym.sim.api import SimulationConfig, run_batch
+from precision_tol import rtol as _rtol, atol as _atol
 
 
 def _tiny_batch(**overrides):
@@ -89,7 +90,7 @@ class TestRamanScanIntegration:
             else:
                 expected[i] = raw
 
-        np.testing.assert_allclose(paa, expected, rtol=1e-8, atol=1e-8)
+        np.testing.assert_allclose(paa, expected, rtol=_rtol(1e-8), atol=_atol(1e-8))
 
     def test_reproducibility_same_seed(self):
         res1 = run_batch(_tiny_batch(seed=7))

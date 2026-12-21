@@ -18,6 +18,9 @@ from penicillin_gym.sim.control.pid import pid_controller
 H = 0.2   # MATLAB sampling period [h]
 
 
+from precision_tol import rtol as _rtol
+
+
 def matlab_pid(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h):
     """Reference implementation of MATLAB PIDSimple3.m (lines 33-47)."""
     P = ek - ek1
@@ -30,7 +33,7 @@ def matlab_pid(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h):
 def check_pid(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h):
     expected = matlab_pid(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h)
     got = float(pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h))
-    assert got == pytest.approx(expected, rel=1e-9), (
+    assert got == pytest.approx(expected, rel=_rtol(1e-9, 1e-5)), (
         f"JAX={got} vs MATLAB={expected} (delta={abs(got-expected):.3e})"
     )
 

@@ -1,5 +1,6 @@
 """Basic tests for IndPenSim package."""
 
+import os
 import pytest
 import jax.numpy as jnp
 import jax.random as jr
@@ -73,11 +74,18 @@ class TestParameters:
     (50.0,  1.0,  1.0, 298., 298., 298.,   0, 100, 10.0,  0.0,  0.0, 0.2,  50.0),    # Ti=0 disables integral
     (50.0,  1.0,  0.0, 301., 300., 299.,   0, 100, 10.0,  0.0,  0.0, 0.2,  60.0),    # Td=0 disables derivative
 ], ids=["proportional", "integral", "derivative", "sat_upper", "sat_lower", "ti_zero", "td_zero"])
-def test_pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h, expected):
-    """Parametrized PID controller tests (incremental formulation)."""
+def test_pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h,
+                        expected, precision):
+    """Parametrized PID controller tests (incremental formulation).
+
+    The expected values are exact arithmetic, so the tolerance has to follow
+    the precision in force: rel=1e-9 asserts float64 and is unreachable in
+    float32, where eps is about 1.2e-7.
+    """
     from penicillin_gym.sim.control.pid import pid_controller
     u = pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h)
-    assert float(u) == pytest.approx(expected, rel=1e-9)
+    rel = 1e-9 if precision == "float64" else 1e-6
+    assert float(u) == pytest.approx(expected, rel=rel)
 
 
 class TestSBC:
@@ -170,10 +178,21 @@ class TestJAXConfiguration:
     See penicillin_gym.precision.
     """
 
-    def test_default_precision_is_float32(self):
-        import penicillin_gym
+    def test_package_default_is_float32(self):
+        """float32 is the shipped default: half the memory, and the physics
+        holds against MATLAB (see penicillin_gym.precision for what it costs).
 
-        assert penicillin_gym.get_precision() in ("float32", "float64")
+        The running session may be in float64 because conftest honoured
+        PENICILLINX_PRECISION, so assert the declared default, and that the
+        session agrees with what conftest selected.
+        """
+        import penicillin_gym
+        from penicillin_gym.precision import DEFAULT_PRECISION
+
+        assert DEFAULT_PRECISION == "float32"
+        assert penicillin_gym.get_precision() == os.environ.get(
+            "PENICILLINX_PRECISION", DEFAULT_PRECISION
+        )
 
     def test_state_and_params_follow_the_configured_precision(self):
         """Arrays must use whichever precision is in force, not a pinned one."""
@@ -664,7 +683,7 @@ class TestOfflineMeasurements:
 class TestCustomInputs:
     """Tests for custom initial conditions and parameters."""
 
-    def test_custom_initial_conditions_used(self):
+    def test_custom_initial_conditions_used(self, precision):
         from penicillin_gym.sim.api import simulate_batch
         from penicillin_gym.sim.core.types import InitialConditions
 
@@ -672,8 +691,12 @@ class TestCustomInputs:
         result = simulate_batch(
             batch_length=1.0, seed=42, custom_initial_conditions=custom_x0
         )
-        # S should stay near 5.0 after just 0.2 h of integration
-        assert float(result.data.S.y[0]) == pytest.approx(5.0, rel=0.01)
+        # S should stay near 5.0 after just 0.2 h of integration.
+        # float32 takes a different adaptive step sequence, so the first
+        # sample lands further from the initial condition than rounding alone
+        # explains; see penicillin_gym.precision for the size of that gap.
+        rel = 0.01 if precision == "float64" else 0.05
+        assert float(result.data.S.y[0]) == pytest.approx(5.0, rel=rel)
 
     def test_custom_parameters_used(self):
         from penicillin_gym.sim.api import simulate_batch
