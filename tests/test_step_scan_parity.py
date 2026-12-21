@@ -20,7 +20,6 @@ import jax
 # Enable x64 BEFORE any jnp arrays are constructed. Several other tests in
 # this suite flip x64 on globally; pinning it here makes parity insensitive
 # to test ordering — both the scan path and step() see the same dtype regime.
-jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 import jax.random as jr

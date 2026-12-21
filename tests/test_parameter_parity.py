@@ -4,8 +4,6 @@ MATLAB Parameter_list.m defines 105 parameters.  par(42)=g=9.81 is handled as
 the GRAVITY constant in JAX and dropped from ModelParameters.  All others must
 match the oracle par vector to float64 precision.
 """
-import jax
-jax.config.update("jax_enable_x64", True)
 
 import numpy as np
 import scipy.io as sio

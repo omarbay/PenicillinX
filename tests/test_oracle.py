@@ -2,7 +2,6 @@ import pytest
 import numpy as np
 import scipy.io as sio
 import jax
-jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 from pathlib import Path
 from typing import Dict

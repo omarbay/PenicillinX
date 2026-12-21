@@ -1,8 +1,6 @@
 """Unit tests for InitialConditions.validate() and validate_parameters()."""
 
 import pytest
-import jax
-jax.config.update("jax_enable_x64", True)
 
 
 # ---------------------------------------------------------------------------

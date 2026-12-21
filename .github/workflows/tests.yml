@@ -1,0 +1,61 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: py${{ matrix.python }} / ${{ matrix.precision }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+        precision: ["float64"]
+        include:
+          # The default precision needs its own run. Until September 2026 every
+          # test module turned x64 on at import, so the float32 default -- what
+          # most users actually get -- was never exercised. See
+          # tests/conftest.py and penicillin_gym.precision.
+          - python: "3.12"
+            precision: "float32"
+
+    env:
+      PENICILLINX_PRECISION: ${{ matrix.precision }}
+      # Keep JAX single-threaded so timings and tolerances are reproducible.
+      XLA_FLAGS: --xla_force_host_platform_device_count=1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run tests
+        run: pytest -q --tb=short
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install ruff
+      # Report only for now: the transferred code has not been through ruff.
+      # Tighten to a failing check once the backlog is cleared.
+      - run: ruff check . --output-format=github --exit-zero

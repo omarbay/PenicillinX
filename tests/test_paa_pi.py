@@ -2,7 +2,6 @@
 import jax
 import pytest
 
-jax.config.update("jax_enable_x64", True)
 
 from penicillin_gym.sim.constants import (
     PAA_PI_SETPOINT, PAA_PI_KP, PAA_PI_TI, PAA_PI_TD, PAA_PI_HOLDOFF_H,

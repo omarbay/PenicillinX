@@ -9,8 +9,6 @@ MATLAB formula:
   D = -Td/h * (yk - 2*yk1 + yk2)  (if Td > 0.001, else 0)
   u = clip(uk1 + Kp*(P + I + D), u_min, u_max)
 """
-import jax
-jax.config.update("jax_enable_x64", True)
 
 import numpy as np
 import pytest
