@@ -22,6 +22,7 @@ from penicillin_gym.sim.core.parameters import ModelParameters
 from penicillin_gym.sim.core.ode import compute_derivatives
 from penicillin_gym.sim.constants import (
     ODE_SUBSTEPS,
+    STATE_CLAMP_COUNT,
     STATE_CLAMP_MIN,
     DO2_CHECK_THRESHOLD,
     DO2_CLAMP_VALUE,
@@ -41,8 +42,8 @@ SUPPORTED_SOLVERS = ("dopri5", "tsit5", "kvaerno5", "euler")
 def _clamp_state(y: Float[Array, "33"]) -> Float[Array, "33"]:
     """Clamp ODE state for numerical stability.
 
-    Matches MATLAB indpensim.m lines 216-220 (floor clamp) and
-    lines 252-257 (DO2 hard-clamp).
+    Matches MATLAB indpensim.m lines 216-220 (floor clamp over states 1..31)
+    and lines 252-257 (DO2 hard-clamp).
 
     Args:
         y: Flat 33-element state array, possibly containing near-zero or
@@ -51,8 +52,19 @@ def _clamp_state(y: Float[Array, "33"]) -> Float[Array, "33"]:
     Returns:
         State array with floor applied.
     """
-    # General floor: any state <= 0 is clamped to STATE_CLAMP_MIN.
-    y_clamped = jnp.where(y <= 0.0, STATE_CLAMP_MIN, y)
+    # General floor: states 1..31 only, matching MATLAB's `for n = 1:1:31`.
+    # States 32 and 33 (mu_P_calc, mu_X_calc) are reported growth rates, and
+    # MATLAB deliberately leaves them alone: mu_X_calc legitimately reaches 0
+    # once growth stops, in 327 to 465 of 1150 samples across the fault cases
+    # in IndPenSim_V2.01/oracle_cases. Flooring them to 1e-3 is not cosmetic,
+    # because mu_X_calc feeds the decline kick (`p(2) = X.mu_X_calc.y(k-1)*5`
+    # in indpensim.m), so a clamped 0.001 becomes a 0.005 mux_max where MATLAB
+    # gets 0.
+    y_clamped = y.at[:STATE_CLAMP_COUNT].set(
+        jnp.where(
+            y[:STATE_CLAMP_COUNT] <= 0.0, STATE_CLAMP_MIN, y[:STATE_CLAMP_COUNT]
+        )
+    )
 
     # DO2 hard-clamp: if DO2 < 2 mg/L, set to 1 mg/L.
     do2_needs_clamp = y_clamped[StateIndex.DO2] < DO2_CHECK_THRESHOLD

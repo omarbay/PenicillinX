@@ -23,6 +23,10 @@ ODE_SUBSTEPS: int = 20
 # log-domain errors in inhibition kinetics and to match MATLAB behaviour.
 # MATLAB indpensim.m lines 216-220: if y_sol(end,n) <= 0, y_sol(end,n) = 0.001.
 STATE_CLAMP_MIN: float = 0.001
+# MATLAB floors states 1..31 only (indpensim.m: `for n = 1:1:31`). States 32
+# and 33 are mu_P_calc and mu_X_calc, reported growth rates that are allowed
+# to reach zero when growth stops.
+STATE_CLAMP_COUNT: int = 31
 
 # ---------------------------------------------------------------------------
 # DO2 stability clamp
