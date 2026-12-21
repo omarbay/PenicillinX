@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import math
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, Optional, Dict, Any, List
 import jax
 import jax.numpy as jnp
@@ -168,6 +168,7 @@ class SimulationConfig:
     pH_setpoint: float = 6.5
     ode_rtol: float = ODE_RTOL
     ode_atol: float = ODE_ATOL
+    solver: str = "dopri5"  # ODE solver (see core.solver.solve_step)
 
 
 # Maps control_strategy name → (SBC flag, PRBS flag)
@@ -435,7 +436,7 @@ def simulate_batch(
         params=params,
         ctrl_flags=ctrl_flags,
         disturbances=disturbances,
-        solver="dopri5",
+        solver=config.solver,
         raman_key=raman_key,
         raman_enabled=bool(raman_enabled),
         ode_rtol=config.ode_rtol,
@@ -916,22 +917,10 @@ def create_stepper(
         actual_seed = secrets.randbelow(1_000_000)
     key = jr.PRNGKey(actual_seed)
 
-    # Update config with resolved seed
-    config = SimulationConfig(
-        batch_number=config.batch_number,
-        batch_length=config.batch_length,
-        sampling_time=config.sampling_time,
-        seed=int(actual_seed),
-        control_strategy=config.control_strategy,
-        faults=config.faults,
-        disturbances_enabled=config.disturbances_enabled,
-        raman_enabled=config.raman_enabled,
-        inhib_mode=config.inhib_mode,
-        T_setpoint=config.T_setpoint,
-        pH_setpoint=config.pH_setpoint,
-        ode_rtol=config.ode_rtol,
-        ode_atol=config.ode_atol,
-    )
+    # Update config with resolved seed. Use replace() so every field is preserved
+    # (the old field-by-field rebuild silently dropped any field not listed --
+    # e.g. `solver` -- reverting it to the default).
+    config = replace(config, seed=int(actual_seed))
 
     sbc_flag, prbs_flag = _resolve_control_strategy(config.control_strategy)
 
@@ -989,7 +978,9 @@ def create_stepper(
     # and independent of pH/T PID streams.
     if config.raman_enabled:
         raman_key_init = jr.fold_in(jr.PRNGKey(int(config.seed)), 0x52414D41)  # 'RAMA'
-        prev_raman_spec_init = jnp.zeros(2200, dtype=jnp.float64)
+        # Default float dtype: follows the configured precision (see
+        # penicillin_gym.precision). Pinning float64 warned and truncated in f32.
+        prev_raman_spec_init = jnp.zeros(2200)
     else:
         raman_key_init = None
         prev_raman_spec_init = None
@@ -1151,7 +1142,7 @@ def _step_raman_pipeline(
     spec_now = jnp.where(
         i >= 10,
         spec_computed,
-        jnp.zeros(2200, dtype=jnp.float64),
+        jnp.zeros(2200),
     )
 
     # PLS uses prev_raman_spec (j = k-1 lag). pls_step_filtered handles the
@@ -1377,7 +1368,7 @@ def step_simulation(
         dist_flag=ctrl_flags.Dis,
         viscosity_flag=ctrl_flags.Vis,
         disturbances=dist_tuple,
-        solver_type="dopri5",
+        solver_type=stepper.config.solver,
         ode_rtol=stepper.config.ode_rtol,
         ode_atol=stepper.config.ode_atol,
     )
