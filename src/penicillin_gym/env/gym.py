@@ -81,6 +81,45 @@ class FermentationEnv:
         self._stepper: Optional[StepperState] = None
         self._prev_obs: Optional[Observation] = None
         self._step_count: int = 0
+        # Overflow-triggered discharge, evaluated per internal step on the live
+        # volume, matching MATLAB ips.m discharge_logic. Holding the decision
+        # for a whole agent step overshoots the off-threshold and
+        # under-discharges by roughly 3x under aggressive water feeds.
+        # Off unless configure_overflow_discharge() is called; the recipe and
+        # scan paths are untouched.
+        self._overflow_discharge: bool = False
+        self._discharge_on_L: float = 92000.0
+        self._discharge_off_L: float = 87000.0
+        self._discharge_rate: float = 4000.0
+        self._discharging: bool = False
+        self._discharged_pen_g: float = 0.0
+
+    def configure_overflow_discharge(
+        self, on_L: float, off_L: float, rate: float
+    ) -> None:
+        """Enable in-simulator overflow discharge with per-internal-step hysteresis.
+
+        Args:
+            on_L: Volume [L] at or above which discharge starts.
+            off_L: Volume [L] at or below which it stops. Must be below on_L.
+            rate: Discharge rate [L/h], given as a positive number.
+        """
+        if off_L >= on_L:
+            raise ValueError(
+                f"off_L ({off_L}) must be below on_L ({on_L}); equal or inverted "
+                f"thresholds leave the hysteresis band undefined."
+            )
+        if rate <= 0:
+            raise ValueError(f"rate must be positive, got {rate}")
+        self._overflow_discharge = True
+        self._discharge_on_L = float(on_L)
+        self._discharge_off_L = float(off_L)
+        self._discharge_rate = float(rate)
+
+    @property
+    def discharged_penicillin_g(self) -> float:
+        """Penicillin [g] carried out in discharged broth since the last reset."""
+        return self._discharged_pen_g
 
     def reset(self, seed: Optional[int] = None) -> Observation:
         """Initialize (or re-initialize) the fermentation batch.
@@ -99,6 +138,8 @@ class FermentationEnv:
         )
         self._step_count = 0
         self._prev_obs = None
+        self._discharging = False
+        self._discharged_pen_g = 0.0
         return self._make_observation()
 
     def step(
@@ -126,6 +167,18 @@ class FermentationEnv:
         for _ in range(n_steps):
             if self._stepper.done:
                 break
+            # Overflow discharge decided on the LIVE volume, once per internal
+            # step (ips.m discharge_logic parity), overriding the discharge
+            # for this step.
+            step_feed_ovr = feed_ovr
+            if self._overflow_discharge:
+                V = float(self._stepper.state.V)
+                if V >= self._discharge_on_L:
+                    self._discharging = True
+                elif V <= self._discharge_off_L:
+                    self._discharging = False
+                f_dis = -self._discharge_rate if self._discharging else 0.0
+                step_feed_ovr = {**(feed_ovr or {}), "F_discharge": f_dis}
             try:
                 self._stepper = step_simulation(
                     self._stepper,
@@ -133,7 +186,7 @@ class FermentationEnv:
                     use_pid=use_pid,
                     T_setpoint=T_sp,
                     pH_setpoint=pH_sp,
-                    feed_overrides=feed_ovr,
+                    feed_overrides=step_feed_ovr,
                 )
             except (ValueError, RuntimeError) as exc:
                 # ODE solver failed (e.g. extreme concentrations at low volume,
@@ -147,6 +200,11 @@ class FermentationEnv:
                 )
                 self._stepper.done = True
                 break
+            # Harvest accounting: penicillin leaving in the discharged broth
+            # this internal step (ips.m: discharged_pen_g += removed_L * P(k)).
+            if self._overflow_discharge and self._discharging:
+                removed_L = self._discharge_rate * float(self._stepper.h)
+                self._discharged_pen_g += float(self._stepper.state.P) * removed_L
 
         obs = self._make_observation()
         reward = self._reward_fn(obs, self._prev_obs, action)
