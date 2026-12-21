@@ -32,6 +32,7 @@ from penicillin_gym.sim.api import (
     get_recipe_defaults,
     set_recipe_overrides,
 )
+from penicillin_gym.sim.api import SolverFailure
 from penicillin_gym.sim.core.types import ControlInputs
 from penicillin_gym.env.schemas import Action, Observation, RewardInfo, ACTION_SPACE_INFO
 from penicillin_gym.env.rewards import RewardFn, no_reward
@@ -211,6 +212,13 @@ class FermentationEnv:
                     self._stepper.k,
                     exc,
                     exc_info=True,
+                )
+                self._stepper.solver_failure = SolverFailure(
+                    step=self._stepper.k,
+                    time_hours=float(self._stepper.t[self._stepper.k - 1]),
+                    error_type=type(exc).__name__,
+                    message=str(exc),
+                    where="env.step",
                 )
                 self._stepper.done = True
                 break

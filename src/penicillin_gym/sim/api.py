@@ -836,6 +836,33 @@ _solve_step_jitted = jax.jit(
 )
 
 
+@dataclass(frozen=True)
+class SolverFailure:
+    """Record of an ODE-solver failure that ended a batch early.
+
+    Set on :class:`StepperState` by any catch site that swallows a
+    ValueError/RuntimeError from :func:`step_simulation` and marks the batch
+    done, so callers can tell a natural end (``stepper.k == stepper.N``) from
+    a forced one (this field populated). Without it the two were
+    indistinguishable, and a crashed batch read as a completed one.
+    """
+
+    step: int          # stepper.k at the point of failure
+    time_hours: float  # simulated time at the failure
+    error_type: str    # type(e).__name__
+    message: str       # the solver's own error text
+    where: str         # catch site, e.g. "env.step" / "api.stepper_to_batch_result"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "step": self.step,
+            "time_hours": self.time_hours,
+            "error_type": self.error_type,
+            "message": self.message,
+            "where": self.where,
+        }
+
+
 @dataclass
 class StepperState:
     """State for step-by-step simulation.
@@ -883,6 +910,9 @@ class StepperState:
     custom_faults: List[CustomFault] = field(default_factory=list)
     # Event log (timestamped record of actions, faults, overrides)
     event_log: List[Dict[str, Any]] = field(default_factory=list)
+    # ODE-solver failure that forced this batch to end early.
+    # None means the batch ended naturally.
+    solver_failure: Optional["SolverFailure"] = None
 
 
 def create_stepper(
@@ -1502,9 +1532,17 @@ def stepper_to_batch_result(stepper: StepperState) -> tuple:
     while not stepper.done:
         try:
             stepper = step_simulation(stepper)
-        except (ValueError, RuntimeError):
+        except (ValueError, RuntimeError) as exc:
             # ODE solver hit max_steps (e.g. low volume + high discharge rate).
-            # Mark as done and return what we have so far.
+            # Record what happened so the caller can tell this premature end
+            # from a natural completion, then return what we have so far.
+            stepper.solver_failure = SolverFailure(
+                step=stepper.k,
+                time_hours=float(stepper.k) * float(stepper.h),
+                error_type=type(exc).__name__,
+                message=str(exc),
+                where="api.stepper_to_batch_result",
+            )
             stepper.done = True
             break
 

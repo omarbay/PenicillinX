@@ -16,6 +16,7 @@ from penicillin_gym.sim.api import (
     step_simulation,
     run_batch,
     simulate_multiple_batches,
+    SolverFailure,
 )
 
 
@@ -46,5 +47,6 @@ __all__ = [
     "step_simulation",
     "run_batch",
     "simulate_multiple_batches",
+    "SolverFailure",
     "verify_jax_config",
 ]
