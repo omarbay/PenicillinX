@@ -56,7 +56,7 @@ def _clamp_state(y: Float[Array, "33"]) -> Float[Array, "33"]:
     # States 32 and 33 (mu_P_calc, mu_X_calc) are reported growth rates, and
     # MATLAB deliberately leaves them alone: mu_X_calc legitimately reaches 0
     # once growth stops, in 327 to 465 of 1150 samples across the fault cases
-    # in IndPenSim_V2.01/oracle_cases. Flooring them to 1e-3 is not cosmetic,
+    # in tests/oracle_cases. Flooring them to 1e-3 is not cosmetic,
     # because mu_X_calc feeds the decline kick (`p(2) = X.mu_X_calc.y(k-1)*5`
     # in indpensim.m), so a clamped 0.001 becomes a 0.005 mux_max where MATLAB
     # gets 0.

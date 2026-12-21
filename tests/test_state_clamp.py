@@ -4,7 +4,7 @@ indpensim.m applies its numerical-stability floor with `for n = 1:1:31`,
 leaving states 32 and 33 -- mu_P_calc and mu_X_calc -- untouched. Those are
 reported growth rates, and mu_X_calc legitimately reaches zero once growth
 stops: it does so in 327 to 465 of 1150 samples across the fault cases in
-IndPenSim_V2.01/oracle_cases. Flooring them to 1e-3 also feeds the decline
+tests/oracle_cases. Flooring them to 1e-3 also feeds the decline
 kick (`p(2) = X.mu_X_calc.y(k-1)*5`), turning MATLAB's 0 into 0.005.
 """
 

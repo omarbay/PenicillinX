@@ -141,21 +141,54 @@ These were not on anyone's list. Each has a test that fails without the fix.
 7. **Arrays pinned to float64 regardless of the setting.** Under float32 JAX
    truncated them and warned on every call.
 
+8. **Sensor faults 7 and 8 did nothing.** The ramps were ported and the
+   values were carried all the way into `StepInputs.faults`, but no one read
+   them, so selecting fault 7 or 8 ran a clean batch. MATLAB folds the drift
+   into the PID error before the controller runs
+   (`fctrl_indpensim.m:41-45`, `:106-110`); we now do the same, in both the
+   compiled `step()` and the eager `run_all_pid_controllers`. Fault 7 now
+   lifts mean temperature 298.024 -> 298.253 K and fault 8 lifts mean pH
+   6.5003 -> 6.5570, both costing a little penicillin. There is no MATLAB
+   reference for these two: the case set held faults 1-5 only. The MATLAB
+   runner is now vendored at `scripts/matlab_oracle_cases.m` and generates
+   `fault7_temp_sensor` and `fault8_ph_sensor`; `test_oracle_cases_parity`
+   globs `tests/oracle_cases/`, so dropping the output in adds the parity
+   check with no code change.
+
+9. **The state floor covered 33 states where MATLAB covers 31.** See the
+   commit; `mu_X_calc` reaches zero in 327 to 465 of 1150 samples across the
+   fault cases, and it feeds the decline kick, so flooring it to 1e-3 fed a
+   0.005 `mux_max` where MATLAB feeds 0.
+
 ## Still open
 
 Not addressed here, and listed in the README.
 
-- **Sensor faults 7 and 8 are inert.** `T_error` and `pH_error` are computed
-  and never added to the PID error, so two of the eight fault scenarios do
-  nothing.
-- **The state floor clamps all 33 states**; MATLAB clamps 1 to 31.
 - **The batched call still loops in Python** to prepare inputs and unpack
-  outputs. On an A40 that loop was about 93 % of a 2,048-batch call. The new
-  `test_vmap_sequential_parity.py` is the guard for fixing it.
+  outputs. On an A40 that loop was about 93 % of a 2,048-batch call. The
+  cause is concrete: `create_randomized_initial_conditions` and
+  `create_parameters_with_variation` build their fields with `float(...)`,
+  and each of those is a device-to-host sync that `vmap` cannot cross. The
+  new `test_vmap_sequential_parity.py` is the guard for fixing it.
+- **`api.step_simulation` is not covered by the step/scan parity test.**
+  `test_step_scan_parity` says in its own docstring that it guards
+  `api.step_simulation`, but it compares `step()` against `scan_body`, and
+  both of those route through the same unified `step()`. The eager API path
+  keeps a second, duplicated PID implementation in
+  `api.run_all_pid_controllers`, and nothing compares it to anything.
+  Measured drift between the two paths over 60 h at seed 11:
 
-Each is a physics or performance change that will move trajectories, so each
-deserves its own PR with its own MATLAB comparison rather than riding along
-with the transfer.
+  | run | disturbances | max |T| gap |
+  |---|---|---|---|
+  | no fault | off | 5.2e-3 K |
+  | no fault | on | 0.224 K |
+  | fault 7 | off | 5.2e-3 K |
+  | fault 7 | on | 0.405 K |
+
+  The gap is pre-existing and tied to disturbances, not to any fault: with
+  disturbances off, fault 7 matches the clean run exactly. Worth closing
+  before the vectorisation work, since that touches the same duplicated
+  setup path.
 
 ## Checks
 

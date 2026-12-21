@@ -50,6 +50,8 @@ from penicillin_gym.sim.control.sbc import get_sbc_inputs
 from penicillin_gym.sim.control.faults import (
     FaultApplicationResult,
     apply_faults,
+    get_ph_sensor_error,
+    get_temperature_sensor_error,
     apply_custom_faults,
     apply_all_faults,
     CustomFault,
@@ -1084,18 +1086,25 @@ def run_all_pid_controllers(
     pH_sp: float,
     T_sp: float,
     ph_pid_mode: str = DEFAULT_PH_PID_MODE,
+    T_error: float = 0.0,
+    pH_error: float = 0.0,
 ):
     """Run all four PID controllers (pH-base, pH-acid, T-cool, T-heat).
+
+    `T_error` and `pH_error` are the sensor drift offsets of faults 7 and 8.
+    They bias what the controller reads, so MATLAB folds them into the error
+    before the PID runs (fctrl_indpensim.m:41-45 and :106-110). Both are zero
+    unless the corresponding fault is selected.
 
     Returns (Fb, Fa, Fc, Fh).
     """
     ph, ph1, ph2 = _prepare_ph_history(stepper.pH_H_hist, k)
-    ph_err = pH_sp - ph
+    ph_err = pH_sp - ph + pH_error
     # Mirrors sim.step.step(); see PH_PID_MODES there for the MATLAB reference.
     if ph_pid_mode == "matlab":
-        ph_err1 = ph_err if k <= 2 else (-ph1)
+        ph_err1 = ph_err if k <= 2 else (-ph1 + pH_error)
     elif ph_pid_mode == "corrected":
-        ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
+        ph_err1 = ph_err if k <= 2 else (pH_sp - ph1 + pH_error)
     else:
         raise ValueError(
             f"Unknown ph_pid_mode {ph_pid_mode!r}. Use one of "
@@ -1123,8 +1132,8 @@ def run_all_pid_controllers(
         Fb, Fa = 0.0, 0.0
 
     temp, temp1, temp2 = _prepare_T_history(stepper.T_hist, k)
-    temp_err = T_sp - temp
-    temp_err1 = temp_err if k <= 2 else (T_sp - temp1)
+    temp_err = T_sp - temp + T_error
+    temp_err1 = temp_err if k <= 2 else (T_sp - temp1 + T_error)
 
     Fc_cool = float(pid_controller(
         jnp.array(stepper.Fc_prev), jnp.array(temp_err), jnp.array(temp_err1),
@@ -1312,8 +1321,18 @@ def step_simulation(
                 stepper.recipe_overrides.get("T_setpoint", ctrl_flags.T_sp)
                 if stepper.recipe_overrides else ctrl_flags.T_sp
             )
+            # Sensor drift must reach the PID, so it is read here rather
+            # than from apply_faults below, which runs after the controllers
+            # and only overrides their outputs.
+            T_sensor_error = (
+                get_temperature_sensor_error(k) if ctrl_flags.Faults == 7 else 0.0
+            )
+            pH_sensor_error = (
+                get_ph_sensor_error(k) if ctrl_flags.Faults == 8 else 0.0
+            )
             Fb, Fa, Fc, Fh = run_all_pid_controllers(
-                stepper, k, h, pH_sp, T_sp, stepper.config.ph_pid_mode
+                stepper, k, h, pH_sp, T_sp, stepper.config.ph_pid_mode,
+                T_error=T_sensor_error, pH_error=pH_sensor_error,
             )
         else:
             Fb = 0.0

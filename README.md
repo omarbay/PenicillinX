@@ -102,9 +102,14 @@ Known departures from MATLAB, open at the time of writing:
 
 | Departure | Effect |
 |---|---|
-| Sensor faults 7 and 8 compute `T_error` / `pH_error` but never add them to the PID error, so the faults do nothing | Those two fault scenarios are inert |
-| The state floor clamps all 33 states; MATLAB clamps 1 to 31 | `mu_P_calc` and `mu_X_calc` are clamped when MATLAB leaves them alone |
 | Adaptive ODE solver (diffrax Dopri5) instead of MATLAB `ode45` | About 1 to 3 % trajectory drift |
+| No MATLAB reference for sensor faults 7 and 8 | They are implemented and tested behaviourally, but `tests/oracle_cases/` covers faults 1 to 5 only. Run `scripts/matlab_oracle_cases.m` to generate the two missing files |
+| `api.step_simulation` keeps a second PID implementation | It is not compared against the scan path by any test, and drifts up to 0.22 K over 60 h when disturbances are on |
+| `simulate_multiple_batches` prepares inputs in a Python loop | About 93 % of a 2,048-batch call on an A40 |
+
+Two departures listed in earlier revisions are now fixed: sensor faults 7
+and 8 reach the controllers, and the state floor covers states 1 to 31 as
+MATLAB does.
 
 `matlab_reference/README.md` lists the deliberate deviations as well.
 

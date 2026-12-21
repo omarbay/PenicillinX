@@ -357,15 +357,23 @@ def step(
     ph  = ph_0
     ph1 = jnp.where(k <= 2, ph_0, ph_1)
     ph2 = jnp.where(k <= 2, ph_0, jnp.where(k <= 3, ph_1, ph_2))
-    ph_err  = pH_sp - ph
+    # Sensor drift faults 7 and 8 bias what the controller *reads*, so the
+    # error is offset before the PID sees it, exactly as MATLAB does
+    # (fctrl_indpensim.m:41-45 for pH, :106-110 for temperature). Both values
+    # are zero unless fault 8 / fault 7 is selected, so this is a no-op
+    # otherwise and needs no branch.
+    pH_error = inputs.faults.pH_error
+    T_error = inputs.faults.T_error
+
+    ph_err  = pH_sp - ph + pH_error
     # MATLAB fctrl_indpensim.m:45 writes ph_err1 without the setpoint:
     #     ph_err1 = -(-log(X.pH.y(k-2))/log(10)) + pH_sensor_error
     # while ph_err on :44 does include pH_sp. "matlab" reproduces that
     # asymmetry; "corrected" uses the consistent form. See PH_PID_MODES.
     if ph_pid_mode == "matlab":
-        ph_err1 = jnp.where(k <= 2, ph_err, -ph1)
+        ph_err1 = jnp.where(k <= 2, ph_err, -ph1 + pH_error)
     elif ph_pid_mode == "corrected":
-        ph_err1 = jnp.where(k <= 2, ph_err, pH_sp - ph1)
+        ph_err1 = jnp.where(k <= 2, ph_err, pH_sp - ph1 + pH_error)
     else:
         raise ValueError(
             f"Unknown ph_pid_mode {ph_pid_mode!r}. Use one of "
@@ -393,8 +401,8 @@ def step(
     temp  = T_hist[0]
     temp1 = jnp.where(k <= 2, T_hist[0], T_hist[1])
     temp2 = jnp.where(k <= 2, T_hist[0], jnp.where(k <= 3, T_hist[1], T_hist[2]))
-    temp_err  = T_sp - temp
-    temp_err1 = jnp.where(k <= 2, temp_err, T_sp - temp1)
+    temp_err  = T_sp - temp + T_error
+    temp_err1 = jnp.where(k <= 2, temp_err, T_sp - temp1 + T_error)
 
     Fc_cool = pid_controller(
         stepper.Fc_prev, temp_err, temp_err1, temp, temp1, temp2,
