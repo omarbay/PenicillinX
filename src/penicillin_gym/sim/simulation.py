@@ -68,6 +68,7 @@ from penicillin_gym.sim.constants import (
 from penicillin_gym.sim.sensors.raman import raman_step, WAVENUMBER_MAX
 from penicillin_gym.sim.sensors.pls import pls_step
 from penicillin_gym.sim.step import (
+    DEFAULT_PH_PID_MODE,
     step,
     StepperState,
     StepInputs,
@@ -411,7 +412,8 @@ def precompute_fault_arrays(N: int, fault_type: int) -> Dict[str, np.ndarray]:
 
 def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
                inhib_flag, dist_flag, vis_flag, solver_type,
-               raman_enabled, ode_rtol, ode_atol):
+               raman_enabled, ode_rtol, ode_atol,
+               ph_pid_mode=DEFAULT_PH_PID_MODE):
     """Core scan logic. Not JIT'd directly — wrapped by run_scan and run_scan_batched.
 
     Task 2.1 refactor: this body is now a thin shim that delegates each step
@@ -453,6 +455,7 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
             raman_enabled=raman_enabled,
             ode_rtol=ode_rtol,
             ode_atol=ode_atol,
+            ph_pid_mode=ph_pid_mode,
         )
         out = _build_scan_output(new_stepper, step_inputs, raman_enabled=raman_enabled)
         return new_stepper, out
@@ -465,26 +468,30 @@ def _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
 # Single-batch JIT wrapper (existing behavior)
 @functools.partial(
     jax.jit,
-    static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type", "raman_enabled"],
+    static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type",
+                     "raman_enabled", "ph_pid_mode"],
 )
 def run_scan(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
              inhib_flag, dist_flag, vis_flag, solver_type,
-             raman_enabled, ode_rtol, ode_atol):
+             raman_enabled, ode_rtol, ode_atol,
+             ph_pid_mode=DEFAULT_PH_PID_MODE):
     """JIT-compiled single-batch scan. Module-level for cache reuse."""
     return _scan_core(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
                       inhib_flag, dist_flag, vis_flag, solver_type,
-                      raman_enabled, ode_rtol, ode_atol)
+                      raman_enabled, ode_rtol, ode_atol, ph_pid_mode)
 
 
 # Multi-batch vmap wrapper
 # in_axes: carry(0), xs(0), params(0) are batched; scalars are broadcast(None)
 @functools.partial(
     jax.jit,
-    static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type", "raman_enabled"],
+    static_argnames=["inhib_flag", "dist_flag", "vis_flag", "solver_type",
+                     "raman_enabled", "ph_pid_mode"],
 )
 def run_scan_batched(carry, xs, params, h, h_ode, pH_sp, T_sp, T,
                      inhib_flag, dist_flag, vis_flag, solver_type,
-                     raman_enabled, ode_rtol, ode_atol):
+                     raman_enabled, ode_rtol, ode_atol,
+                     ph_pid_mode=DEFAULT_PH_PID_MODE):
     """JIT-compiled vmapped scan over B batches.
 
     Args have leading batch dimension B on carry, xs, params.
@@ -762,6 +769,7 @@ def indpensim(
     raman_enabled: bool = False,
     ode_rtol: float = ODE_RTOL,
     ode_atol: float = ODE_ATOL,
+    ph_pid_mode: str = DEFAULT_PH_PID_MODE,
 ) -> BatchData:
     """Main simulation function.
 
@@ -794,6 +802,7 @@ def indpensim(
         vis_flag=ctrl_flags.Vis, solver_type=solver,
         raman_enabled=raman_enabled,
         ode_rtol=jnp.array(ode_rtol), ode_atol=jnp.array(ode_atol),
+        ph_pid_mode=ph_pid_mode,
     )
 
     return assemble_batch_data(outputs, t_ends, N, h, ctrl_flags)

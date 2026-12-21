@@ -48,6 +48,16 @@ from penicillin_gym.sim.constants import (
 from penicillin_gym.sim.sensors.raman import WAVENUMBER_MAX, raman_step
 from penicillin_gym.sim.sensors.pls import pls_step
 
+# How the pH PID builds its previous-error term.
+#   "matlab"    reproduce fctrl_indpensim.m:45 exactly, setpoint omitted
+#   "corrected" the consistent form, pH_sp - pH(k-2)
+PH_PID_MODES = ("matlab", "corrected")
+# Default chosen by measurement against tests/oracle_data.mat, not by
+# preference: "matlab" wins 20 of 21 error metrics across S, P, X, V, DO2, T
+# and pH. pH mean relative error 2.05e-4 -> 3.70e-7, volume RMSE 22.4 L ->
+# 0.21 L. The port's "correction" was a real departure from the benchmark.
+DEFAULT_PH_PID_MODE = "matlab"
+
 
 class PIDLoopGains(NamedTuple):
     Kp: jax.Array
@@ -300,6 +310,7 @@ def step(
     raman_enabled: bool,
     ode_rtol: float,
     ode_atol: float,
+    ph_pid_mode: str = DEFAULT_PH_PID_MODE,
 ) -> StepperState:
     """Advance one IndPenSim step. Pure, JIT-traceable.
 
@@ -347,7 +358,19 @@ def step(
     ph1 = jnp.where(k <= 2, ph_0, ph_1)
     ph2 = jnp.where(k <= 2, ph_0, jnp.where(k <= 3, ph_1, ph_2))
     ph_err  = pH_sp - ph
-    ph_err1 = jnp.where(k <= 2, ph_err, pH_sp - ph1)
+    # MATLAB fctrl_indpensim.m:45 writes ph_err1 without the setpoint:
+    #     ph_err1 = -(-log(X.pH.y(k-2))/log(10)) + pH_sensor_error
+    # while ph_err on :44 does include pH_sp. "matlab" reproduces that
+    # asymmetry; "corrected" uses the consistent form. See PH_PID_MODES.
+    if ph_pid_mode == "matlab":
+        ph_err1 = jnp.where(k <= 2, ph_err, -ph1)
+    elif ph_pid_mode == "corrected":
+        ph_err1 = jnp.where(k <= 2, ph_err, pH_sp - ph1)
+    else:
+        raise ValueError(
+            f"Unknown ph_pid_mode {ph_pid_mode!r}. Use one of "
+            f"{', '.join(PH_PID_MODES)}."
+        )
 
     Fb_base = pid_controller(
         stepper.Fb_prev, ph_err, ph_err1, ph, ph1, ph2,

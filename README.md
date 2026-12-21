@@ -83,10 +83,24 @@ Known departures from MATLAB, open at the time of writing:
 |---|---|
 | Sensor faults 7 and 8 compute `T_error` / `pH_error` but never add them to the PID error, so the faults do nothing | Those two fault scenarios are inert |
 | The state floor clamps all 33 states; MATLAB clamps 1 to 31 | `mu_P_calc` and `mu_X_calc` are clamped when MATLAB leaves them alone |
-| The pH PID uses `pH_sp - pH(k-2)`; MATLAB's `fctrl_indpensim.m:45` omits the setpoint | Acid and base increments differ by roughly 0.52 L/h per step |
 | Adaptive ODE solver (diffrax Dopri5) instead of MATLAB `ode45` | About 1 to 3 % trajectory drift |
 
 `matlab_reference/README.md` lists the deliberate deviations as well.
+
+### The pH controller
+
+MATLAB builds its two pH error terms inconsistently: `fctrl_indpensim.m:44`
+includes the setpoint, `:45` does not. The port had quietly corrected that.
+Measured against `tests/oracle_data.mat`, reproducing MATLAB wins 20 of 21
+error metrics across S, P, X, V, DO2, T and pH, and by wide margins: pH mean
+relative error falls from 2.05e-4 to 3.70e-7, volume RMSE from 22.4 L to
+0.21 L. Reproducing MATLAB is therefore the default.
+
+```python
+# the consistent form, if you would rather control the plant sensibly
+pg.simulate_batch(batch_length=230.0, seed=0, ph_pid_mode="corrected")
+```
+
 
 ## Running the tests
 

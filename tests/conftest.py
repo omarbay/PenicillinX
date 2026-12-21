@@ -39,11 +39,40 @@ def pytest_configure(config):
     )
 
 
+# Modules whose assertions are tied to MATLAB or Octave reference output, at
+# tolerances chosen in float64. They are marked requires_float64 automatically
+# so the float32 run exercises the rest of the suite instead of failing on
+# tolerances that were never meant to hold in single precision. A module here
+# is a statement that its numbers come from the reference implementation, not
+# that it happens to fail in float32.
+_FLOAT64_MODULES = frozenset({
+    "test_fault_parity.py",
+    "test_mux_decline_parity.py",
+    "test_oracle.py",
+    "test_paa_pi.py",
+    "test_paa_pi_integration.py",
+    "test_parameter_parity.py",
+    "test_pid_parity.py",
+    "test_pincer.py",
+    "test_pls.py",
+    "test_pls_filtered.py",
+    "test_raman.py",
+    "test_raman_integration.py",
+    "test_sbc_parity.py",
+    "test_step_scan_parity.py",
+})
+
+
 def pytest_collection_modifyitems(config, items):
+    for item in items:
+        if item.path.name in _FLOAT64_MODULES:
+            item.add_marker(pytest.mark.requires_float64)
+
     if _PRECISION == "float64":
         return
     skip = pytest.mark.skip(
-        reason=f"needs float64; suite is running in {_PRECISION}"
+        reason=f"compares against MATLAB reference output at float64 "
+               f"tolerances; suite is running in {_PRECISION}"
     )
     for item in items:
         if "requires_float64" in item.keywords:

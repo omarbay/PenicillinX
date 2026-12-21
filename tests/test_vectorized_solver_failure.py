@@ -55,11 +55,29 @@ def test_vmapped_solve_failure_does_not_kill_batch(monkeypatch):
 # failure leaks through as inf, a drain loop reading `volume > heel` spins
 # forever on inf > heel.
 
+def _force_nonfinite_solve(monkeypatch):
+    """Make the eager stepper's solve return a non-finite state.
+
+    Patching ADAPTIVE_SOLVER_MAX_STEPS does not work here: api._solve_step_jitted
+    is a module-level jax.jit wrapper, so once any earlier test has compiled it
+    the constant is already baked into the cached executable and the patch is
+    silently ignored. That made an earlier version of this test pass alone and
+    fail in the full suite. Patch the wrapper itself instead.
+    """
+    import penicillin_gym.sim.api as api_mod
+
+    def _inf_solve(*args, **kwargs):
+        state = kwargs["state"]
+        return jax.tree_util.tree_map(lambda x: jnp.full_like(x, jnp.inf), state)
+
+    monkeypatch.setattr(api_mod, "_solve_step_jitted", _inf_solve)
+
+
 def test_step_simulation_still_raises_on_solver_failure(monkeypatch):
     from penicillin_gym.sim.api import create_stepper, step_simulation
 
     stepper = create_stepper(seed=0)
-    monkeypatch.setattr(solver_mod, "ADAPTIVE_SOLVER_MAX_STEPS", 4)
+    _force_nonfinite_solve(monkeypatch)
 
     with pytest.raises(ValueError, match="non-finite state"):
         step_simulation(stepper)
@@ -70,7 +88,7 @@ def test_eager_failure_never_returns_inf_state(monkeypatch):
     from penicillin_gym.sim.api import create_stepper, step_simulation
 
     stepper = create_stepper(seed=0)
-    monkeypatch.setattr(solver_mod, "ADAPTIVE_SOLVER_MAX_STEPS", 4)
+    _force_nonfinite_solve(monkeypatch)
 
     try:
         out = step_simulation(stepper)

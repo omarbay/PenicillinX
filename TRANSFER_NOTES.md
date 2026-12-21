@@ -42,6 +42,35 @@ that line existed nowhere else, and it was ported by hand: `SolverFailure`.
 | RK4 | Not ported. It was unstable, and an unknown solver name is now an error rather than a silent fallback to Dopri5. |
 | Precision | Adjustable. float32 default, float64 via `PENICILLINX_PRECISION` or `set_precision()`. |
 | Licence | Deferred. Recorded as unsettled in the README. |
+| pH PID quirk | Selectable via `ph_pid_mode`. See below. |
+
+### The pH PID quirk
+
+MATLAB builds its two pH error terms inconsistently:
+
+```matlab
+:44  ph_err  = pH_sp - (-log(X.pH.y(k-1))/log(10)) + pH_sensor_error
+:45  ph_err1 =       - (-log(X.pH.y(k-2))/log(10)) + pH_sensor_error
+```
+
+Line 45 omits `pH_sp`. It looks like an upstream slip, but it is what the
+reference does, and it shifts the acid and base increments by about
+`Kp * pH_sp` per step. The port had quietly corrected it.
+
+`SimulationConfig.ph_pid_mode` now selects `"matlab"` or `"corrected"`,
+because the two answer different questions: reproducing the benchmark, or
+controlling the plant sensibly. The default is `"matlab"`, set by measurement against
+`tests/oracle_data.mat` rather than by preference: it wins 20 of 21 error
+metrics across S, P, X, V, DO2, T and pH.
+
+| channel | metric | corrected | matlab |
+|---|---|---|---|
+| pH | mean rel. | 2.05e-4 | **3.70e-7** |
+| V | RMSE | 22.4 L | **0.21 L** |
+| X | RMSE | 5.84e-3 | **4.64e-4** |
+| P | RMSE | 6.38e-3 | **1.61e-3** |
+
+The port's "correction" was a real departure from the benchmark.
 
 ## Bugs found and fixed during the transfer
 
@@ -82,8 +111,6 @@ Not addressed here, and listed in the README.
   and never added to the PID error, so two of the eight fault scenarios do
   nothing.
 - **The state floor clamps all 33 states**; MATLAB clamps 1 to 31.
-- **The pH PID differs from MATLAB** by roughly 0.52 L/h per step on the acid
-  and base increments.
 - **The batched call still loops in Python** to prepare inputs and unpack
   outputs. On an A40 that loop was about 93 % of a 2,048-batch call. The new
   `test_vmap_sequential_parity.py` is the guard for fixing it.

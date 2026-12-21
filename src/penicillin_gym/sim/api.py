@@ -43,6 +43,7 @@ from penicillin_gym.sim.disturbances.generator import (
     create_zero_disturbances,
 )
 from penicillin_gym.sim.core.solver import solve_step
+from penicillin_gym.sim.step import DEFAULT_PH_PID_MODE, PH_PID_MODES
 from penicillin_gym.sim.core.chemistry import pH_H_to_pH
 from penicillin_gym.sim.control.pid import pid_controller
 from penicillin_gym.sim.control.sbc import get_sbc_inputs
@@ -169,6 +170,9 @@ class SimulationConfig:
     ode_rtol: float = ODE_RTOL
     ode_atol: float = ODE_ATOL
     solver: str = "dopri5"  # ODE solver (see core.solver.solve_step)
+    # "matlab" reproduces fctrl_indpensim.m:45, which omits the setpoint
+    # from the pH PID previous-error term; "corrected" uses pH_sp - pH(k-2).
+    ph_pid_mode: str = DEFAULT_PH_PID_MODE
 
 
 # Maps control_strategy name → (SBC flag, PRBS flag)
@@ -328,6 +332,8 @@ def simulate_batch(
     inhib_mode: int = 2,
     ode_rtol: float = ODE_RTOL,
     ode_atol: float = ODE_ATOL,
+    solver: str = "dopri5",
+    ph_pid_mode: str = DEFAULT_PH_PID_MODE,
 ) -> BatchResult:
     """Run a complete batch simulation.
     
@@ -375,6 +381,8 @@ def simulate_batch(
         inhib_mode=inhib_mode,
         ode_rtol=ode_rtol,
         ode_atol=ode_atol,
+        solver=solver,
+        ph_pid_mode=ph_pid_mode,
     )
 
     sbc_flag, prbs_flag = _resolve_control_strategy(control_strategy)
@@ -437,6 +445,7 @@ def simulate_batch(
         ctrl_flags=ctrl_flags,
         disturbances=disturbances,
         solver=config.solver,
+        ph_pid_mode=config.ph_pid_mode,
         raman_key=raman_key,
         raman_enabled=bool(raman_enabled),
         ode_rtol=config.ode_rtol,
@@ -1074,6 +1083,7 @@ def run_all_pid_controllers(
     h: float,
     pH_sp: float,
     T_sp: float,
+    ph_pid_mode: str = DEFAULT_PH_PID_MODE,
 ):
     """Run all four PID controllers (pH-base, pH-acid, T-cool, T-heat).
 
@@ -1081,7 +1091,16 @@ def run_all_pid_controllers(
     """
     ph, ph1, ph2 = _prepare_ph_history(stepper.pH_H_hist, k)
     ph_err = pH_sp - ph
-    ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
+    # Mirrors sim.step.step(); see PH_PID_MODES there for the MATLAB reference.
+    if ph_pid_mode == "matlab":
+        ph_err1 = ph_err if k <= 2 else (-ph1)
+    elif ph_pid_mode == "corrected":
+        ph_err1 = ph_err if k <= 2 else (pH_sp - ph1)
+    else:
+        raise ValueError(
+            f"Unknown ph_pid_mode {ph_pid_mode!r}. Use one of "
+            f"{', '.join(PH_PID_MODES)}."
+        )
 
     Fb_base = float(pid_controller(
         jnp.array(stepper.Fb_prev), jnp.array(ph_err), jnp.array(ph_err1),
@@ -1293,7 +1312,9 @@ def step_simulation(
                 stepper.recipe_overrides.get("T_setpoint", ctrl_flags.T_sp)
                 if stepper.recipe_overrides else ctrl_flags.T_sp
             )
-            Fb, Fa, Fc, Fh = run_all_pid_controllers(stepper, k, h, pH_sp, T_sp)
+            Fb, Fa, Fc, Fh = run_all_pid_controllers(
+                stepper, k, h, pH_sp, T_sp, stepper.config.ph_pid_mode
+            )
         else:
             Fb = 0.0
             Fa = 0.0
