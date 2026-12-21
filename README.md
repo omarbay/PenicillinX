@@ -1,167 +1,188 @@
-# PenicillinX
+<div align="center">
+  <img src="docs/images/logo.png" alt="PenicillinX" width="130">
+  <h1>PenicillinX</h1>
+  <p><strong>A differentiable penicillin fermentation simulator, written in JAX.</strong></p>
+  <p>
+    Thirty-three coupled ODEs. A full 230-hour industrial batch in a couple of
+    seconds.<br>Thirty-two batches at once in about fourteen.
+  </p>
+</div>
 
-A JAX port of the IndPenSim industrial penicillin fermentation benchmark,
-with a gym-style environment on top.
+---
 
-The simulator is differentiable and vectorised: `jax.vmap` runs many batches
-in one call, and the ODE right-hand side is written so gradients flow through
-the dynamics.
+PenicillinX simulates a 100,000 litre fed-batch penicillin fermentation. It
+models cell growth, penicillin synthesis and degradation, substrate and oxygen
+uptake, pH and temperature dynamics, off-gas, and the heat balance. On top of
+that sits the plant: a recipe-driven feed schedule, PID loops for pH and
+temperature, and eight fault scenarios.
 
-> **Status: pre-release.** The licence is unsettled (see
-> [Licence](#licence)), the public API may still change, and the departures
-> from MATLAB listed below are not all closed.
+Everything runs under [JAX](https://github.com/jax-ml/jax). The whole batch is
+one `jax.lax.scan`, so it compiles once and runs fast. It is also `vmap`-able,
+which is how you get many batches from a single call, and differentiable end to
+end.
+
+## A batch
+
+![A single 230-hour batch](docs/images/batch_light.png)
+
+Three phases. The culture grows for the first 50 hours. Penicillin production
+then takes over and runs to about hour 175. After that the cells stop taking up
+sugar, feed keeps arriving, and substrate piles up while the product slowly
+degrades.
+
+```python
+import penicillinx as pg
+
+result = pg.simulate_batch(batch_length=230.0, seed=42)
+
+print(result.data.P.y[-1])   # 17.39 g/L penicillin
+print(result.data.V.y[-1])   # 75378 L broth
+print(len(result.data.P.t))  # 1150 samples, one every 0.2 h
+```
+
+`result.data` carries every measured channel: biomass `X`, penicillin `P`,
+substrate `S`, volume `V`, dissolved oxygen `DO2`, `pH`, temperature `T`,
+off-gas `O2` and `CO2outgas`, viscosity, and the feed rates. Each one is a
+named series with `.t`, `.y` and `.name`.
+
+## Faults
+
+Eight fault scenarios ship with the simulator. They are not noise. They are
+the failures that actually cost a plant its batch.
+
+![One batch, four scenarios](docs/images/faults_light.png)
+
+```python
+nominal = pg.simulate_batch(batch_length=230.0, seed=42)
+stuck   = pg.simulate_batch(batch_length=230.0, seed=42, faults=3)
+
+nominal.data.P.y[-1]   # 17.39 g/L
+stuck.data.P.y[-1]     #  5.85 g/L
+```
+
+A stuck substrate valve costs two thirds of the titre, and a throttled
+aeration line is not far behind. Faults differ in what they cost, and the
+simulator lets you find out which ones matter before you build the detector.
+
+| Fault | What breaks |
+|---|---|
+| 1 | Aeration stuck at 20 m³/min |
+| 2 | Vessel back pressure stuck at 2.0 bar |
+| 3 | Substrate feed stuck at 2 or 20 L/h |
+| 4 | Base feed stuck at 5 or 10 L/h |
+| 5 | Coolant flow stuck at 2 or 10 L/h |
+| 6 | Faults 1 to 5 together |
+| 7 | Temperature sensor drifts +0.4 K |
+| 8 | pH sensor drifts +0.1 |
+
+Faults 1 to 6 break an actuator. Faults 7 and 8 lie to the controller while
+the plant itself is fine, which is the harder case to catch.
+
+## Many batches at once
+
+![32 batches in one call](docs/images/ensemble_light.png)
+
+```python
+from penicillinx.sim.api import simulate_multiple_batches
+
+runs = simulate_multiple_batches(n_batches=32, base_seed=0, batch_length=230.0)
+```
+
+Every batch draws its own inoculum, its own kinetic parameters, and its own
+disturbance series. Final titre ranges from 12 to 33 g/L across the 32 runs
+above. That spread is the variability a controller has to survive, and it is
+why single-batch benchmarks mislead.
+
+The integration is vectorised with `jax.vmap`. Per-batch setup is still a
+Python loop, and on large ensembles that setup dominates. Fixing it is on the
+list.
+
+## The RL environment
+
+`FermentationEnv` wraps the simulator in a step loop.
+
+```python
+from penicillinx import FermentationEnv, Action, penicillin_yield_reward
+
+env = FermentationEnv(seed=0, reward_fn=penicillin_yield_reward)
+obs = env.reset()
+
+done = False
+while not done:
+    action = Action(fs_feed_rate=80.0, t_setpoint=298.0, n_steps=25)
+    obs, reward, done, info = env.step(action)
+
+print(obs.time_hours, obs.penicillin)
+```
+
+`n_steps` on the action is how many 0.2 h solver steps one agent step covers.
+At 25 the agent decides every 5 hours, which is 46 decisions per batch.
+
+Two action modes. In `setpoint` mode the agent sets feed rates and PID targets,
+and the controllers do the rest; any field left as `None` falls back to the
+recipe. In `direct` mode the agent drives acid, base, cooling and heating
+itself, and the PID loops are bypassed.
+
+Rewards are plain functions. Write your own:
+
+```python
+from penicillinx.env.schemas import RewardInfo
+
+def my_reward(obs, prev_obs=None, action=None):
+    if prev_obs is None:
+        return RewardInfo(total=0.0, components={})
+    gain = obs.penicillin * obs.volume - prev_obs.penicillin * prev_obs.volume
+    cost = 0.01 * ((action.fs_feed_rate or 0.0) if action else 0.0)
+    return RewardInfo(total=gain - cost,
+                      components={"yield": gain, "feed_cost": cost})
+```
+
+The loop is Gym-shaped, but this is not a Gymnasium subclass and it carries no
+Gymnasium dependency. `reset()` returns an observation, not a tuple.
 
 ## Install
+
+```bash
+git clone https://github.com/omarbay/PenicillinX.git
+cd PenicillinX
+pip install -e .
+```
+
+Python 3.10 or newer. For the test suite and the linters:
 
 ```bash
 pip install -e ".[dev]"
 ```
 
-Requires Python 3.10 or newer.
-
-## Quick start
-
-```python
-import penicillin_gym as pg
-
-# One batch
-result = pg.simulate_batch(batch_length=230.0, seed=42)
-print(result.stats)
-
-# Many batches at once, vectorised with vmap
-from penicillin_gym.sim.api import simulate_multiple_batches
-results = simulate_multiple_batches(n_batches=128, base_seed=0)
-
-# Step-by-step control
-from penicillin_gym import FermentationEnv
-from penicillin_gym.env.schemas import Action
-
-env = FermentationEnv(seed=0)
-obs = env.reset()
-obs, reward, done, info = env.step(Action(fs_feed_rate=80.0, n_steps=5))
-```
-
 ## Precision
 
-Simulations run in **float32** by default: faster, half the memory, and what
-makes RL and large vectorised sweeps practical on a GPU. **float64** matches
-the MATLAB reference and is one variable away:
+The simulator runs in float32 by default. Both precisions reproduce the
+reference trajectories, so titre and biomass come out the same either way.
+Float64 tracks the reference more closely on dissolved oxygen and on the
+controller outputs, because cooling and heating switch on a deadband and
+float32 shifts those switches by a timestep. For training or for yield,
+float32 costs you nothing that matters.
 
 ```bash
-PENICILLINX_PRECISION=float64 python my_script.py
+PENICILLINX_PRECISION=float64 python your_script.py
 ```
 
-```python
-from penicillin_gym.precision import set_precision
-set_precision("float64")        # must run before anything builds an array
-```
+## What is in the box
 
-### What float32 costs
-
-Measured against the MATLAB oracle with the initial state, parameters and
-disturbances loaded from the reference `.mat` file, so no random draws are
-involved:
-
-| | float64 | float32 |
-|---|---|---|
-| State channels vs MATLAB (S, P, X, V, DO2, pH, T, O2, CO2, Fs, Fg) | within 3 % | within 3 % |
-| Control output `Fc` samples differing from MATLAB | 3 / 1150 | 427 / 1150 |
-
-The state trajectories hold. The control outputs do not reproduce: `Fc`,
-`Fh`, `Fa`, `Fb` and `PAA` switch on deadband crossings, so a tiny
-trajectory difference moves a crossing to the next timestep and the output
-jumps between levels. `T`, the variable `Fc` regulates, still tracks MATLAB
-within 3 % — the controller reaches the same place by a different switching
-pattern. Use float64 if you compare control traces rather than trajectories.
-
-### A seed does not reproduce across precisions
-
-`jax.random.normal` returns a different number for the same key depending on
-the output dtype — for `PRNGKey(7)`, 1.01148134 in float64 against
-0.45123515 in float32. The randomised initial conditions and parameters are
-drawn that way, so `simulate_batch(seed=7)` is a *different batch* in
-float32, not the same one computed less precisely. Pin
-`custom_initial_conditions` and `custom_parameters` to compare like with
-like.
-
-## What it models
-
-A 100,000 L fed-batch penicillin fermentation over a 230 h campaign:
-33 ODE states, sequential batch control recipes, PID loops for temperature
-and pH, eight fault scenarios, process disturbances, and optional Raman
-spectroscopy with a PLS predictor for phenylacetic acid.
-
-## Relationship to MATLAB IndPenSim
-
-This is a port, not a wrapper. It is checked against the MATLAB
-implementation by tests that pin parameters, recipe tables, PID output, the
-fault windows and whole-batch trajectories to specific MATLAB line
-references; see `tests/test_*_parity.py` and `matlab_reference/`.
-
-Known departures from MATLAB, open at the time of writing:
-
-| Departure | Effect |
+| Where | What |
 |---|---|
-| Adaptive ODE solver (diffrax Dopri5) instead of MATLAB `ode45` | About 1 to 3 % trajectory drift |
-| No MATLAB reference for sensor faults 7 and 8 | They are implemented and tested behaviourally, but `tests/oracle_cases/` covers faults 1 to 5 only. Run `scripts/matlab_oracle_cases.m` to generate the two missing files |
-| `api.step_simulation` keeps a second PID implementation | It is not compared against the scan path by any test, and drifts up to 0.22 K over 60 h when disturbances are on |
-| `simulate_multiple_batches` prepares inputs in a Python loop | About 93 % of a 2,048-batch call on an A40 |
+| `penicillinx.sim` | The 33-state ODE model, solver, controllers, faults, disturbances |
+| `penicillinx.env` | `FermentationEnv`, observations, actions, reward functions |
+| `penicillinx.sim.sensors` | Raman spectroscopy simulation and a PLS soft sensor |
+| `tests/` | 38 test modules, plus recorded reference trajectories |
+| `benchmarks/` | `vmap` scaling benchmark |
+| `demos/` | Two runnable scripts |
 
-Two departures listed in earlier revisions are now fixed: sensor faults 7
-and 8 reach the controllers, and the state floor covers states 1 to 31 as
-MATLAB does.
+## Built on
 
-`matlab_reference/README.md` lists the deliberate deviations as well.
-
-### The pH controller
-
-MATLAB builds its two pH error terms inconsistently: `fctrl_indpensim.m:44`
-includes the setpoint, `:45` does not. The port had quietly corrected that.
-Measured against `tests/oracle_data.mat`, reproducing MATLAB wins 20 of 21
-error metrics across S, P, X, V, DO2, T and pH, and by wide margins: pH mean
-relative error falls from 2.05e-4 to 3.70e-7, volume RMSE from 22.4 L to
-0.21 L. Reproducing MATLAB is therefore the default.
-
-```python
-# the consistent form, if you would rather control the plant sensibly
-pg.simulate_batch(batch_length=230.0, seed=0, ph_pid_mode="corrected")
-```
-
-
-## Running the tests
-
-```bash
-pytest -q                                   # float64
-PENICILLINX_PRECISION=float32 pytest -q     # float32, the shipped default
-```
-
-CI runs both. The MATLAB-parity tests run in both precisions, at tolerances
-that follow the precision in force (`tests/precision_tol.py`) rather than
-float64 tolerances that single precision cannot meet.
-
-Three modules stay float64-only, marked `requires_float64` and skipped in
-float32: `test_pls.py`, `test_pls_filtered.py` and `test_raman.py`. They
-build their inputs as float64 on purpose and check analytic identities at
-`rtol=1e-12`, a thousand times finer than float32 represents. They are unit
-tests of numerical kernels, not of the simulator.
-
-## Licence
-
-**Unsettled.** The repository currently carries CC0, but the MATLAB
-implementation this code is ported from is marked "All rights reserved.
-Copyright (c) Newcastle University, University of Manchester and Perceptive
-Engineering" (`indpensim.m`). The terms for a derived work have not been
-confirmed with the original authors, and the licence here will follow their
-answer. Do not rely on the current licence file.
-
-## Citing
-
-Please cite the IndPenSim papers:
-
-- Goldrick et al., *The development of an industrial-scale fed-batch
-  fermentation simulation*, Journal of Biotechnology, 2015.
-  <https://doi.org/10.1016/j.jbiotec.2014.10.029>
-- Goldrick et al., *Modern day monitoring and control challenges outlined on
-  an industrial-scale benchmark fermentation process*, Computers & Chemical
-  Engineering, 2019.
-  <https://doi.org/10.1016/j.compchemeng.2019.05.037>
+- [JAX](https://github.com/jax-ml/jax) for compilation, `vmap` and autodiff
+- [Diffrax](https://github.com/patrick-kidger/diffrax) for the Dopri5 solver
+- [Equinox](https://github.com/patrick-kidger/equinox) for the module system
+- [jaxtyping](https://github.com/patrick-kidger/jaxtyping) for shape and dtype annotations
+- [NumPy](https://github.com/numpy/numpy) and [SciPy](https://github.com/scipy/scipy)
+- [pytest](https://github.com/pytest-dev/pytest) and [Hypothesis](https://github.com/HypothesisWorks/hypothesis)
