@@ -32,6 +32,11 @@ from penicillin_gym.sim.constants import (
     EULER_SOLVER_MAX_STEPS,
 )
 
+# ODE solvers this module accepts. "rk4" was removed: the fixed-step RK4 path
+# was unstable on this system.
+SUPPORTED_SOLVERS = ("dopri5", "tsit5", "kvaerno5", "euler")
+
+
 
 def _clamp_state(y: Float[Array, "33"]) -> Float[Array, "33"]:
     """Clamp ODE state for numerical stability.
@@ -129,7 +134,13 @@ def solve_step(
     elif solver_type == "euler":
         solver = diffrax.Euler()
     else:
-        solver = diffrax.Dopri5()
+        # Fail loudly. The old silent fallback to Dopri5 meant a typo, or a
+        # solver that was removed (e.g. "rk4"), quietly changed the integrator
+        # under the caller while the run still looked successful.
+        raise ValueError(
+            f"Unknown solver_type {solver_type!r}. "
+            f"Supported: {', '.join(SUPPORTED_SOLVERS)}."
+        )
 
     # Create ODE term
     term = diffrax.ODETerm(ode_fn)

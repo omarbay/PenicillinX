@@ -276,8 +276,14 @@ class TestSolverSelection:
         assert float(result.S) >= 0.0
         assert float(result.V) > 0.0
 
-    def test_solver_selection_rk4(self):
-        """Test RK4 solver selection via simulation API."""
+    def test_unknown_solver_name_raises(self):
+        """An unsupported solver name must fail, not fall back to Dopri5.
+
+        "rk4" used to hit a silent `else: Dopri5()` fallback, so this very
+        test claimed to exercise RK4 while actually running Dopri5. The
+        fixed-step RK4 path was unstable on this system and is gone.
+        """
+        import pytest
         from penicillin_gym.sim.simulation import indpensim
         from penicillin_gym.sim.core.types import InitialConditions, ControlFlags
         from penicillin_gym.sim.core.parameters import create_default_parameters
@@ -286,12 +292,11 @@ class TestSolverSelection:
         params = create_default_parameters()
         ctrl_flags = ControlFlags()
 
-        result = indpensim(
-            x0=x0, h=0.2, T=1.0, params=params, ctrl_flags=ctrl_flags, solver="rk4"
-        )
-
-        assert len(result.S.y) == 5  # 1.0/0.2 = 5 samples
-        self._assert_output_invariants(result)
+        with pytest.raises(ValueError, match="Unknown solver_type"):
+            indpensim(
+                x0=x0, h=0.2, T=1.0, params=params, ctrl_flags=ctrl_flags,
+                solver="rk4",
+            )
 
     def test_solver_selection_euler(self):
         """Test Euler solver selection via simulation API."""
