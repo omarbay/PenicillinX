@@ -158,7 +158,11 @@ class TestComputeFpaa:
             t_now=50.0, h=0.2, fpaa_sbc=0.0, fpaa_prev=5.0,
             paa_pred_hist=pred_hist, paa_true_hist=pred_hist, config=cfg1,
         )
-        assert out0 == pytest.approx(out1, rel=1e-12)
+        # compute_fpaa returns a 0-d JAX array. Handing one to
+        # pytest.approx makes it take the ndarray path, which reaches for
+        # arr.flat, a property JAX does not implement. Compare as floats,
+        # as test_holdoff_returns_sbc below already does.
+        assert float(out0) == pytest.approx(float(out1), rel=1e-12)
 
     def test_d_delay_changes_output_when_td_positive(self):
         cfg0 = self._base_config(d_delay_steps=0, td=0.1)

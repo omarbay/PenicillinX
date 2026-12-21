@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 
 
+from precision_tol import atol as _atol, rtol as _rtol
+
 from penicillinx.precision import get_precision
 from penicillinx.sim.api import (
     SimulationConfig,
@@ -194,9 +196,16 @@ class TestPaaRegressionFixtures:
         # initial state than the float64 one. Comparing it against a float64
         # fixture compares two different batches: measured that way, PAA_pred
         # differs by 4.5 % and PAA by 9.4x on near-zero values, neither of
-        # which says anything about precision. Within one precision the run
-        # is deterministic, so each fixture keeps the original tight
-        # tolerances and still catches any real change.
+        # which says anything about precision.
+        #
+        # Within one precision the run is deterministic on one machine, but a
+        # float32 fixture does not carry across machines. These were recorded
+        # on Windows under jax 0.9.1; CI on Linux under jax 0.10.2 drifts from
+        # them by 2.09e-5 relative on PAA and 4.12e-4 absolute on Fpaa, the
+        # latter on near-zero values as the controller leaves its holdoff.
+        # float64 reproduced both fixtures on that same CI run at the original
+        # tolerances, so double precision keeps the tight numbers and stays
+        # the precision that parity is judged in.
         path = self.FIXTURE_DIR / f"{name}_{get_precision()}.npz"
         out = self._run(**paa_kwargs)
         if os.environ.get("REGEN") == "1" or not path.exists():
@@ -204,10 +213,20 @@ class TestPaaRegressionFixtures:
             np.savez(path, Fpaa=out[0], PAA=out[1], PAA_pred=out[2], P=out[3])
             pytest.skip(f"Regenerated fixture {path.name}")
         ref = np.load(path)
-        np.testing.assert_allclose(out[0], ref["Fpaa"], atol=1e-6, rtol=1e-5)
-        np.testing.assert_allclose(out[1], ref["PAA"],  atol=1e-6, rtol=1e-5)
-        np.testing.assert_allclose(out[2], ref["PAA_pred"], atol=1e-6, rtol=1e-5)
-        np.testing.assert_allclose(out[3], ref["P"], atol=1e-6, rtol=1e-5)
+        rt = _rtol(1e-5, 1e-4)  # float32 measured 2.09e-5 on PAA
+        at = _atol(1e-6, 2e-3)  # float32 measured 4.12e-4 on Fpaa
+        # Report every channel. Stopping at the first failure hid the state of
+        # the other three and cost a CI round to find out.
+        failures = []
+        for key, actual in zip(("Fpaa", "PAA", "PAA_pred", "P"), out):
+            try:
+                np.testing.assert_allclose(
+                    actual, ref[key], atol=at, rtol=rt, err_msg=f"{name}/{key}"
+                )
+            except AssertionError as exc:
+                failures.append(str(exc))
+        if failures:
+            pytest.fail("\n\n".join(failures))
 
     def test_paper_mode_default(self):
         self._check("paper_mode_default")

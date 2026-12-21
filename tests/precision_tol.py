@@ -16,6 +16,14 @@ tolerances in use, each a few times its measured need:
     test_pid_parity                      5.5e-8   -> 5e-7
     test_raman_integration               4.55e-7  -> 2e-6
     test_step_scan_parity                1.13e-6  -> 5e-6
+    test_paa_pi_integration PAA  (rel)   2.09e-5  -> 1e-4
+    test_paa_pi_integration Fpaa (abs)   4.12e-4  -> 2e-3
+
+The last two were measured across machines rather than across precisions.
+A float32 fixture recorded on one host does not reproduce bit-for-bit on
+another, so a checked-in float32 snapshot needs a tolerance wide enough for
+the platform spread. The figures come from CI on Linux under jax 0.10.2,
+compared against fixtures recorded on Windows under jax 0.9.1.
 
 The float64 value is always returned unchanged, so none of this can weaken
 a double-precision check.
