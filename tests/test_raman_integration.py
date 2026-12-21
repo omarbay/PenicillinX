@@ -90,7 +90,10 @@ class TestRamanScanIntegration:
             else:
                 expected[i] = raw
 
-        np.testing.assert_allclose(paa, expected, rtol=_rtol(1e-8), atol=_atol(1e-8))
+        # float32 needs 4.55e-7 here (measured); 1e-8 is below its epsilon.
+        np.testing.assert_allclose(
+            paa, expected, rtol=_rtol(1e-8, 2e-6), atol=_atol(1e-8, 2e-6)
+        )
 
     def test_reproducibility_same_seed(self):
         res1 = run_batch(_tiny_batch(seed=7))

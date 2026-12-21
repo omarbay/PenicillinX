@@ -84,7 +84,8 @@ def test_pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h,
     """
     from penicillin_gym.sim.control.pid import pid_controller
     u = pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h)
-    rel = 1e-9 if precision == "float64" else 1e-6
+    # float32 needs 9.2e-9 here (measured); 1e-9 is below its epsilon.
+    rel = 1e-9 if precision == "float64" else 1e-7
     assert float(u) == pytest.approx(expected, rel=rel)
 
 
@@ -691,12 +692,23 @@ class TestCustomInputs:
         result = simulate_batch(
             batch_length=1.0, seed=42, custom_initial_conditions=custom_x0
         )
-        # S should stay near 5.0 after just 0.2 h of integration.
-        # float32 takes a different adaptive step sequence, so the first
-        # sample lands further from the initial condition than rounding alone
-        # explains; see penicillin_gym.precision for the size of that gap.
-        rel = 0.01 if precision == "float64" else 0.05
-        assert float(result.data.S.y[0]) == pytest.approx(5.0, rel=rel)
+        s0 = float(result.data.S.y[0])
+
+        # What this test is named for: the override was used, not the default.
+        # The default initial S is ~1.0, so this is the assertion that would
+        # actually catch custom_initial_conditions being ignored, and it holds
+        # at any precision.
+        assert abs(s0 - 5.0) < abs(s0 - 1.0), (
+            f"S[0]={s0} is closer to the default (~1.0) than to the "
+            f"requested 5.0, so the override was not applied"
+        )
+
+        # Separately, S should not drift far in one 0.2 h step. float32 takes
+        # a different adaptive step sequence and lands 1.04% away (measured)
+        # against float64's <1%, so the bound follows the precision rather
+        # than being widened for both.
+        rel = 0.01 if precision == "float64" else 0.02
+        assert s0 == pytest.approx(5.0, rel=rel)
 
     def test_custom_parameters_used(self):
         from penicillin_gym.sim.api import simulate_batch

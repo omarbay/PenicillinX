@@ -33,7 +33,7 @@ def matlab_pid(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h):
 def check_pid(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h):
     expected = matlab_pid(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h)
     got = float(pid_controller(uk1, ek, ek1, yk, yk1, yk2, u_min, u_max, Kp, Ti, Td, h))
-    assert got == pytest.approx(expected, rel=_rtol(1e-9, 1e-5)), (
+    assert got == pytest.approx(expected, rel=_rtol(1e-9, 5e-7)), (
         f"JAX={got} vs MATLAB={expected} (delta={abs(got-expected):.3e})"
     )
 

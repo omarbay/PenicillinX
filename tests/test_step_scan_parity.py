@@ -70,8 +70,8 @@ from precision_tol import rtol as _rtol, atol as _atol
 # stepper and the compiled scan exceed it purely from different fusion order
 # (measured: 1.13e-6 relative after nine steps). Widened there, unchanged in
 # float64. See tests/precision_tol.py.
-RTOL = _rtol(1e-6)
-ATOL = _atol(1e-7)
+RTOL = _rtol(1e-6, 5e-6)
+ATOL = _atol(1e-7, 1e-6)
 
 
 def _scan_pid_gains() -> PIDGains:
