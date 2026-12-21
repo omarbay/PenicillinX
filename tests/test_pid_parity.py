@@ -1,7 +1,7 @@
 """Verify pid_controller matches MATLAB PIDSimple3.m formula at MATLAB gain values.
 
-Source: matlab_reference/PIDSimple3.m
-Gains:  matlab_reference/fctrl_indpensim.m
+Source: the reference PID formula.
+Gains:  the reference controller settings.
 
 MATLAB formula:
   P = ek - ek1
@@ -12,7 +12,7 @@ MATLAB formula:
 
 import numpy as np
 import pytest
-from penicillin_gym.sim.control.pid import pid_controller
+from penicillinx.sim.control.pid import pid_controller
 
 
 H = 0.2   # MATLAB sampling period [h]

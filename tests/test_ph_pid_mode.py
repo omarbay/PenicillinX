@@ -18,8 +18,8 @@ benchmark, or controlling the plant sensibly.
 
 import pytest
 
-from penicillin_gym.sim.api import SimulationConfig, simulate_batch
-from penicillin_gym.sim.step import DEFAULT_PH_PID_MODE, PH_PID_MODES
+from penicillinx.sim.api import SimulationConfig, simulate_batch
+from penicillinx.sim.step import DEFAULT_PH_PID_MODE, PH_PID_MODES
 
 
 def test_both_modes_are_offered():

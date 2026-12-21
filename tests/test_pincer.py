@@ -17,17 +17,17 @@ import jax
 import jax.numpy as jnp
 
 
-from penicillin_gym.sim.core.types import (
+from penicillinx.sim.core.types import (
     InitialConditions,
     SimulationState,
     ControlInputs,
     ControlFlags,
     BatchData,
 )
-from penicillin_gym.sim.core.parameters import ModelParameters
-from penicillin_gym.sim.core.ode import compute_derivatives
-from penicillin_gym.sim.disturbances.generator import DisturbanceArrays
-from penicillin_gym.sim.simulation import indpensim
+from penicillinx.sim.core.parameters import ModelParameters
+from penicillinx.sim.core.ode import compute_derivatives
+from penicillinx.sim.disturbances.generator import DisturbanceArrays
+from penicillinx.sim.simulation import indpensim
 
 
 # ---------------------------------------------------------------------------

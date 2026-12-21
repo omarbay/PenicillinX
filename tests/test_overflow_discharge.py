@@ -11,8 +11,8 @@ and scan paths are untouched either way.
 
 import pytest
 
-from penicillin_gym.env.gym import FermentationEnv
-from penicillin_gym.env.schemas import Action
+from penicillinx.env.gym import FermentationEnv
+from penicillinx.env.schemas import Action
 
 
 def test_off_by_default():

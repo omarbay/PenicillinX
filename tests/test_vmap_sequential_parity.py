@@ -15,7 +15,7 @@ and still look plausible.
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.api import (
+from penicillinx.sim.api import (
     simulate_multiple_batches,
     simulate_multiple_batches_sequential,
 )

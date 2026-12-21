@@ -3,7 +3,7 @@
 import pytest
 import numpy as np
 
-from penicillin_gym.sim.api import (
+from penicillinx.sim.api import (
     SimulationConfig,
     create_stepper,
     step_simulation,
@@ -97,7 +97,7 @@ class TestStepSimulation:
         assert s.k == 2
 
     def test_uses_configured_solver_tolerances(self):
-        import penicillin_gym.sim.api as api_mod
+        import penicillinx.sim.api as api_mod
 
         cfg = SimulationConfig(batch_length=1.0, seed=42, ode_rtol=5e-4, ode_atol=2e-7)
         s = create_stepper(config=cfg)

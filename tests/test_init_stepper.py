@@ -1,12 +1,12 @@
 import jax
 import jax.numpy as jnp
-from penicillin_gym.sim.core.types import (
+from penicillinx.sim.core.types import (
     InitialConditions, SimulationState, StateIndex,
 )
-from penicillin_gym.sim.core.parameters import ModelParameters
-from penicillin_gym.sim.constants import MUX_HISTORY_LENGTH
-from penicillin_gym.sim.sensors.raman import WAVENUMBER_MAX
-from penicillin_gym.sim.step import init_stepper
+from penicillinx.sim.core.parameters import ModelParameters
+from penicillinx.sim.constants import MUX_HISTORY_LENGTH
+from penicillinx.sim.sensors.raman import WAVENUMBER_MAX
+from penicillinx.sim.step import init_stepper
 
 def test_init_stepper_raman_disabled_shapes():
     state0 = SimulationState.from_initial_conditions(InitialConditions())

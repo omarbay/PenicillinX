@@ -21,7 +21,7 @@ The float64 value is always returned unchanged, so none of this can weaken
 a double-precision check.
 """
 
-from penicillin_gym.precision import get_precision
+from penicillinx.precision import get_precision
 
 #: Smallest representable relative step in single precision.
 FLOAT32_EPS = 1.1920929e-7

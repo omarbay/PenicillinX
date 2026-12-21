@@ -3,14 +3,14 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "penicillin-gym"
+name = "penicillinx"
 version = "0.1.0"
-description = "Differentiable JAX bioreactor simulator and RL gym for industrial penicillin fermentation"
+description = "Differentiable JAX penicillin fermentation simulator and RL environment"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "Academic Use"}
+license = {text = "CC0-1.0"}
 authors = [
-    {name = "IndPenSim Team"}
+    {name = "PenicillinX contributors"}
 ]
 keywords = ["bioreactor", "penicillin", "simulation", "jax", "bioprocess"]
 classifiers = [
@@ -51,12 +51,12 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator"
-Documentation = "https://github.com/Agentic-BioSystems/bioprocess-orchestrator#readme"
+Homepage = "https://github.com/omarbay/PenicillinX"
+Documentation = "https://github.com/omarbay/PenicillinX#readme"
 
 [tool.setuptools.packages.find]
 where   = ["src"]
-include = ["penicillin_gym*"]
+include = ["penicillinx*"]
 
 [tool.black]
 line-length = 88

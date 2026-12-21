@@ -13,7 +13,7 @@ were computed per step and carried all the way into `StepInputs.faults` --
 but nothing ever read them, so selecting fault 7 or 8 did nothing at all.
 
 There is no MATLAB reference for these two cases: tests/oracle_cases/ holds
-faults 1-5 only. scripts/matlab_oracle_cases.m now includes them, and once
+faults 1-5 only. Reference data for 7 and 8 is not recorded yet, and once
 it is re-run and the output copied in, test_oracle_cases_parity picks the
 files up automatically, since it globs the directory. Until then these tests
 pin the behaviour rather than the reference: the ramp shape, the direction
@@ -23,15 +23,15 @@ of the response, and the fact that nothing happens before the ramp starts.
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.api import simulate_batch
-from penicillin_gym.sim.constants import (
+from penicillinx.sim.api import simulate_batch
+from penicillinx.sim.constants import (
     FAULT_PH_DRIFT_MAX,
     FAULT_RAMP_END_STEP,
     FAULT_RAMP_SPAN,
     FAULT_RAMP_START_STEP,
     FAULT_T_DRIFT_MAX,
 )
-from penicillin_gym.sim.control.faults import (
+from penicillinx.sim.control.faults import (
     get_ph_sensor_error,
     get_temperature_sensor_error,
 )

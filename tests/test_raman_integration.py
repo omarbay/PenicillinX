@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.core.types import BatchData
+from penicillinx.sim.core.types import BatchData
 
 
 class TestBatchDataRamanFields:
@@ -29,7 +29,7 @@ class TestBatchDataRamanFields:
         assert b.PAA_pred.y.shape == (int(230.0 / 0.2),)
 
 
-from penicillin_gym.sim.api import SimulationConfig, run_batch
+from penicillinx.sim.api import SimulationConfig, run_batch
 from precision_tol import rtol as _rtol, atol as _atol
 
 
@@ -72,7 +72,7 @@ class TestRamanScanIntegration:
         (which may itself be MA-smoothed), not raw PLS outputs. See
         Substrate_prediction.m lines 13-15.
         """
-        from penicillin_gym.sim.sensors.pls import pls_step
+        from penicillinx.sim.sensors.pls import pls_step
         cfg = _tiny_batch(batch_length=10.0)
         res = run_batch(cfg)
         spec = np.asarray(res.data.Raman_Spec.y)
@@ -169,8 +169,7 @@ class TestFullBatchOracleParity:
     kernel itself is already covered by TestRamanStepNoiseFree and
     TestSavgolDiff against dedicated fixtures.
 
-    Compact extract at `tests/fixtures/oracle_raman_spec.npz` is produced
-    by `scripts/octave_oracle_raman.m` + `scripts/build_fixtures.py`.
+    Compact extract checked in at `tests/fixtures/oracle_raman_spec.npz`.
     """
 
     @pytest.fixture(scope="class")
@@ -231,16 +230,9 @@ class TestFullBatchOracleParityMatlab:
     """Strict full-batch Raman_Spec output parity against a MATLAB-generated
     oracle (cycle 15 strict bar).
 
-    This is NOT runnable in our CI because we do not have MATLAB;
-    regenerating the strict oracle requires:
-
-        1. In MATLAB, from the repo root:
-             run('Python conversion/scripts/matlab_oracle_raman.m')
-        2. cd "Python conversion"
-           python scripts/extract_matlab_oracle.py
-
-    That produces tests/fixtures/oracle_raman_paa_matlab.npz, which
-    activates this test class. The MATLAB-generated oracle uses the same
+    This test class activates only when
+    tests/fixtures/oracle_raman_paa_matlab.npz is present. That fixture is
+    not checked in, so the class skips by default. The MATLAB-generated oracle uses the same
     ode45 solver family as JAX's dopri5 and shares MATLAB's randn/rand
     sequence with the IndPenSim reference implementation — both of which
     the Octave regeneration cannot reproduce, which is why this class

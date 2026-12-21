@@ -1,6 +1,6 @@
 import jax
 import jax.numpy as jnp
-from penicillin_gym.sim.step import (
+from penicillinx.sim.step import (
     PIDLoopGains, PIDGains, FaultOverrides, Disturbances,
     PAAPIConfig, StepInputs, StepperState,
 )
@@ -41,7 +41,7 @@ def test_step_inputs_pytree_roundtrip():
     si2 = jax.tree_util.tree_unflatten(treedef, leaves)
     assert jax.tree_util.tree_all(jax.tree_util.tree_map(jnp.array_equal, si, si2))
 
-from penicillin_gym.sim.step import (
+from penicillinx.sim.step import (
     no_faults, zero_disturbances, default_paa_pi_config,
 )
 

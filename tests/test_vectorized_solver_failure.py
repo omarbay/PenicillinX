@@ -9,10 +9,10 @@ import jax
 import pytest
 import jax.numpy as jnp
 
-from penicillin_gym.sim.core import solver as solver_mod
-from penicillin_gym.sim.core.solver import solve_step
-from penicillin_gym.sim.core.types import InitialConditions, SimulationState, ControlInputs
-from penicillin_gym.sim.core.parameters import create_default_parameters
+from penicillinx.sim.core import solver as solver_mod
+from penicillinx.sim.core.solver import solve_step
+from penicillinx.sim.core.types import InitialConditions, SimulationState, ControlInputs
+from penicillinx.sim.core.parameters import create_default_parameters
 
 
 def _inputs():
@@ -64,7 +64,7 @@ def _force_nonfinite_solve(monkeypatch):
     silently ignored. That made an earlier version of this test pass alone and
     fail in the full suite. Patch the wrapper itself instead.
     """
-    import penicillin_gym.sim.api as api_mod
+    import penicillinx.sim.api as api_mod
 
     def _inf_solve(*args, **kwargs):
         state = kwargs["state"]
@@ -74,7 +74,7 @@ def _force_nonfinite_solve(monkeypatch):
 
 
 def test_step_simulation_still_raises_on_solver_failure(monkeypatch):
-    from penicillin_gym.sim.api import create_stepper, step_simulation
+    from penicillinx.sim.api import create_stepper, step_simulation
 
     stepper = create_stepper(seed=0)
     _force_nonfinite_solve(monkeypatch)
@@ -85,7 +85,7 @@ def test_step_simulation_still_raises_on_solver_failure(monkeypatch):
 
 def test_eager_failure_never_returns_inf_state(monkeypatch):
     """The caller must never see an inf volume; it must see the exception."""
-    from penicillin_gym.sim.api import create_stepper, step_simulation
+    from penicillinx.sim.api import create_stepper, step_simulation
 
     stepper = create_stepper(seed=0)
     _force_nonfinite_solve(monkeypatch)

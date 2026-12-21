@@ -17,8 +17,8 @@ Action validation, so the tighter action bound does not block the fault.
 
 import pytest
 
-from penicillin_gym.env.schemas import ACTION_SPACE_INFO, Action
-from penicillin_gym.env.gym import FermentationEnv
+from penicillinx.env.schemas import ACTION_SPACE_INFO, Action
+from penicillinx.env.gym import FermentationEnv
 
 
 # fctrl_indpensim.m:435,437 -- PIDSimple3 output limits for Fpaa
@@ -72,6 +72,6 @@ def test_observation_reports_weight_distinct_from_volume():
 def test_observation_round_trips_weight():
     env = FermentationEnv(seed=0)
     obs = env.reset()
-    from penicillin_gym.env.schemas import Observation
+    from penicillinx.env.schemas import Observation
 
     assert Observation.from_dict(obs.to_dict()).weight == pytest.approx(obs.weight)

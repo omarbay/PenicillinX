@@ -10,7 +10,7 @@ import scipy.io as sio
 from pathlib import Path
 import pytest
 
-from penicillin_gym.sim.core.parameters import ModelParameters
+from penicillinx.sim.core.parameters import ModelParameters
 
 
 ORACLE_PATH = Path(__file__).with_name("oracle_data.mat")
@@ -62,6 +62,6 @@ def test_parameter_values_match_oracle(oracle_par):
 
 def test_par42_is_gravity(oracle_par):
     """par(42) in MATLAB is g=9.81 m/s². Verify oracle and our constant match."""
-    from penicillin_gym.sim.constants import GRAVITY
+    from penicillinx.sim.constants import GRAVITY
     assert float(oracle_par[41]) == pytest.approx(9.81, abs=1e-9)
     assert GRAVITY == pytest.approx(9.81, abs=1e-9)

@@ -21,8 +21,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.api import _apply_mux_decline_protection
-from penicillin_gym.sim.constants import (
+from penicillinx.sim.api import _apply_mux_decline_protection
+from penicillinx.sim.constants import (
     MUX_HISTORY_LENGTH,
     MUX_REDUCTION_STEP_THRESHOLD,
 )

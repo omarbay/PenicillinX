@@ -10,7 +10,7 @@ The lookup logic is tested separately with staircase tests.
 """
 
 import pytest
-from penicillin_gym.sim.control.sbc import (
+from penicillinx.sim.control.sbc import (
     SBCRecipes,
     get_setpoint_from_recipe,
     get_fs_setpoint,

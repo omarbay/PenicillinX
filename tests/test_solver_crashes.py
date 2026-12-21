@@ -12,9 +12,9 @@ import pytest
 
 pytestmark = pytest.mark.slow
 
-from penicillin_gym.env.gym import FermentationEnv
-from penicillin_gym.env.schemas import Action
-from penicillin_gym.sim.api import (
+from penicillinx.env.gym import FermentationEnv
+from penicillinx.env.schemas import Action
+from penicillinx.sim.api import (
     create_stepper,
     step_simulation,
     set_recipe_overrides,

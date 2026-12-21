@@ -13,7 +13,7 @@ Tests that:
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.control.faults import (
+from penicillinx.sim.control.faults import (
     CustomFault,
     apply_faults,
     apply_custom_faults,
@@ -338,12 +338,12 @@ class TestStepperIntegration:
     @pytest.fixture
     def stepper(self):
         """Create a fresh stepper at step 1."""
-        from penicillin_gym.sim.api import create_stepper
+        from penicillinx.sim.api import create_stepper
         return create_stepper(seed=42)
 
     def test_inject_fault_reduces_aeration(self, stepper):
         """Inject Fg stuck fault → observe reduced aeration in step output."""
-        from penicillin_gym.sim.api import step_simulation, get_observation_from_stepper
+        from penicillinx.sim.api import step_simulation, get_observation_from_stepper
 
         # Run 10 steps normally
         for _ in range(10):
@@ -360,7 +360,7 @@ class TestStepperIntegration:
 
     def test_clear_fault_restores_normal(self, stepper):
         """After clearing a stuck fault, normal PID/recipe control resumes."""
-        from penicillin_gym.sim.api import step_simulation
+        from penicillinx.sim.api import step_simulation
 
         # Inject and step
         inject_custom_fault(stepper.custom_faults, "stuck", "Fs", 0.0)
@@ -375,7 +375,7 @@ class TestStepperIntegration:
 
     def test_delayed_fault_activation(self, stepper):
         """Fault with start_step in the future doesn't affect current steps."""
-        from penicillin_gym.sim.api import step_simulation
+        from penicillinx.sim.api import step_simulation
 
         # Inject fault starting at step 100
         inject_custom_fault(stepper.custom_faults, "stuck", "Fg", 5.0,
@@ -387,7 +387,7 @@ class TestStepperIntegration:
 
     def test_custom_fault_with_matlab_fault(self, stepper):
         """Custom and MATLAB faults coexist correctly."""
-        from penicillin_gym.sim.api import create_stepper, step_simulation
+        from penicillinx.sim.api import create_stepper, step_simulation
 
         # Create stepper with MATLAB fault 3 (substrate stuck)
         stepper = create_stepper(seed=42, faults=3)
@@ -405,7 +405,7 @@ class TestStepperIntegration:
 
     def test_sensor_drift_affects_pid(self, stepper):
         """pH sensor drift causes PID to apply wrong corrections."""
-        from penicillin_gym.sim.api import step_simulation
+        from penicillinx.sim.api import step_simulation
 
         # Run 50 steps normally to get stable baseline
         for _ in range(50):
@@ -467,14 +467,14 @@ class TestFaultPersistenceThroughEnv:
 
     @pytest.fixture
     def env(self):
-        from penicillin_gym.env.gym import FermentationEnv
+        from penicillinx.env.gym import FermentationEnv
         env = FermentationEnv(seed=42)
         env.reset()
         return env
 
     def test_custom_fault_persists_through_multi_step(self, env):
         """Custom fault stays active across multiple env.step() calls."""
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
 
         # Inject Fg stuck at 10
         inject_custom_fault(env._stepper.custom_faults, "stuck", "Fg", 10.0)
@@ -488,7 +488,7 @@ class TestFaultPersistenceThroughEnv:
 
     def test_custom_fault_persists_through_n_steps(self, env):
         """Custom fault active through Action(n_steps=50) bulk advance."""
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
 
         inject_custom_fault(env._stepper.custom_faults, "stuck", "Fs", 0.0)
 
@@ -517,8 +517,8 @@ class TestFaultPersistenceThroughEnv:
         that reads k=100 applies the fault and stores it in last_inputs,
         then increments stepper.k to 101.
         """
-        from penicillin_gym.env.gym import FermentationEnv
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.gym import FermentationEnv
+        from penicillinx.env.schemas import Action
 
         # Create env with MATLAB fault 1
         env = FermentationEnv(seed=42, faults=1)
@@ -551,7 +551,7 @@ class TestFaultPersistenceThroughEnv:
         assert float(env._stepper.last_inputs.Fg) != 7.0
 
         # Advance past step 50
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
         env.step(Action(n_steps=55))
         # After advancing past step 50, fault should be active
         assert float(env._stepper.last_inputs.Fg) == 7.0
@@ -560,7 +560,7 @@ class TestFaultPersistenceThroughEnv:
         """Custom fault remains active for all remaining steps in
         run_to_completion (which calls stepper_to_batch_result →
         step_simulation loop)."""
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
 
         # Advance to hour 200 first
         env.step(Action(n_steps=999))
@@ -591,14 +591,14 @@ class TestFaultStacking:
     @pytest.fixture
     def env_with_matlab_fault(self):
         """Env with MATLAB fault 1 (aeration stuck k=100-120)."""
-        from penicillin_gym.env.gym import FermentationEnv
+        from penicillinx.env.gym import FermentationEnv
         env = FermentationEnv(seed=42, faults=1)
         env.reset()
         return env
 
     def test_custom_overrides_matlab_on_same_variable(self, env_with_matlab_fault):
         """Custom Fg=10 overrides MATLAB Fg=20 during MATLAB window."""
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
         env = env_with_matlab_fault
 
         # Inject custom fault on Fg (same variable as MATLAB fault 1)
@@ -612,7 +612,7 @@ class TestFaultStacking:
 
     def test_matlab_and_custom_on_different_variables(self, env_with_matlab_fault):
         """MATLAB on Fg + custom on Fs = both apply independently."""
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
         env = env_with_matlab_fault
 
         inject_custom_fault(env._stepper.custom_faults, "stuck", "Fs", 3.0)
@@ -626,7 +626,7 @@ class TestFaultStacking:
 
     def test_custom_outlasts_matlab_window(self, env_with_matlab_fault):
         """Custom fault persists after MATLAB window ends."""
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
         env = env_with_matlab_fault
 
         inject_custom_fault(env._stepper.custom_faults, "stuck", "Fs", 3.0)
@@ -641,7 +641,7 @@ class TestFaultStacking:
 
     def test_clearing_custom_doesnt_affect_matlab(self, env_with_matlab_fault):
         """Clearing custom faults leaves MATLAB faults operational."""
-        from penicillin_gym.env.schemas import Action
+        from penicillinx.env.schemas import Action
         env = env_with_matlab_fault
 
         inject_custom_fault(env._stepper.custom_faults, "stuck", "Fs", 3.0)
@@ -667,7 +667,7 @@ class TestClearFaultPersistence:
     def test_restore_clear_custom_faults(self):
         """restore(clear_faults=True) removes custom faults from branch."""
         import copy
-        from penicillin_gym.sim.api import create_stepper, step_simulation
+        from penicillinx.sim.api import create_stepper, step_simulation
 
         stepper = create_stepper(seed=42)
         inject_custom_fault(stepper.custom_faults, "stuck", "Fg", 10.0)
@@ -692,7 +692,7 @@ class TestClearFaultPersistence:
         """restore(clear_matlab_faults=True) disables MATLAB faults."""
         import copy
         import equinox as eqx
-        from penicillin_gym.sim.api import create_stepper, step_simulation
+        from penicillinx.sim.api import create_stepper, step_simulation
 
         stepper = create_stepper(seed=42, faults=1)
 
@@ -719,7 +719,7 @@ class TestClearFaultPersistence:
         """Both fault systems can be cleared independently on restore."""
         import copy
         import equinox as eqx
-        from penicillin_gym.sim.api import create_stepper, step_simulation
+        from penicillinx.sim.api import create_stepper, step_simulation
 
         stepper = create_stepper(seed=42, faults=3)  # MATLAB Fs fault
         inject_custom_fault(stepper.custom_faults, "stuck", "Fg", 10.0)

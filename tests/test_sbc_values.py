@@ -6,7 +6,7 @@ The JAX-friendly DEFAULT_SBC_TABLE uses the same step-index breakpoints
 via searchsorted (staircase semantics), so we compare at integer step k.
 """
 import jax.numpy as jnp
-from penicillin_gym.sim.control.sbc import (
+from penicillinx.sim.control.sbc import (
     DEFAULT_SBC_TABLE, get_sbc_inputs_jax,
     DEFAULT_RECIPES, get_setpoint_from_recipe,
 )

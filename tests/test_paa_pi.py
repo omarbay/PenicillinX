@@ -3,11 +3,11 @@ import jax
 import pytest
 
 
-from penicillin_gym.sim.constants import (
+from penicillinx.sim.constants import (
     PAA_PI_SETPOINT, PAA_PI_KP, PAA_PI_TI, PAA_PI_TD, PAA_PI_HOLDOFF_H,
     PAA_PI_FPAA_MIN, PAA_PI_FPAA_MAX, PAA_PI_D_DELAY_STEPS,
 )
-from penicillin_gym.sim.control.paa_pi import (
+from penicillinx.sim.control.paa_pi import (
     PAAPIConfig,
     resolve_paa_config,
     compute_fpaa,

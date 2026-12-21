@@ -20,7 +20,7 @@ class TestPidController:
 
     @pytest.fixture(autouse=True)
     def _import(self):
-        from penicillin_gym.sim.control.pid import pid_controller
+        from penicillinx.sim.control.pid import pid_controller
         self.pid = pid_controller
 
     def test_proportional_only_no_change_when_error_zero(self):
@@ -99,7 +99,7 @@ class TestGetSetpointFromRecipe:
 
     @pytest.fixture(autouse=True)
     def _import(self):
-        from penicillin_gym.sim.control.sbc import get_setpoint_from_recipe
+        from penicillinx.sim.control.sbc import get_setpoint_from_recipe
         self.lookup = get_setpoint_from_recipe
 
     def test_exact_key_match(self):
@@ -139,7 +139,7 @@ class TestComputeOurCer:
 
     @pytest.fixture(autouse=True)
     def _import(self):
-        from penicillin_gym.sim.simulation import compute_our_cer
+        from penicillinx.sim.simulation import compute_our_cer
         self.compute = compute_our_cer
 
     def test_returns_two_values(self):
@@ -181,32 +181,32 @@ class TestComputeBatchStatistics:
     @pytest.fixture(scope="class")
     def short_batch(self):
         """Run a 2-hour batch to obtain a valid BatchData."""
-        from penicillin_gym.sim.api import simulate_batch
+        from penicillinx.sim.api import simulate_batch
         result = simulate_batch(seed=0, batch_length=2.0, disturbances_enabled=False)
         return result.data
 
     def test_returns_batch_statistics(self, short_batch):
         """compute_batch_statistics returns a BatchStatistics object."""
-        from penicillin_gym.sim.simulation import compute_batch_statistics
-        from penicillin_gym.sim.simulation import BatchStatistics
+        from penicillinx.sim.simulation import compute_batch_statistics
+        from penicillinx.sim.simulation import BatchStatistics
         stats = compute_batch_statistics(short_batch, h=0.2)
         assert isinstance(stats, BatchStatistics)
 
     def test_batch_length_positive(self, short_batch):
         """batch_length should equal the simulation time."""
-        from penicillin_gym.sim.simulation import compute_batch_statistics
+        from penicillinx.sim.simulation import compute_batch_statistics
         stats = compute_batch_statistics(short_batch, h=0.2)
         assert stats.batch_length == pytest.approx(2.0, rel=0.01)
 
     def test_penicillin_total_non_negative(self, short_batch):
         """Total penicillin yield must be >= 0."""
-        from penicillin_gym.sim.simulation import compute_batch_statistics
+        from penicillinx.sim.simulation import compute_batch_statistics
         stats = compute_batch_statistics(short_batch, h=0.2)
         assert stats.penicillin_yield_total >= 0.0
 
     def test_total_equals_end_plus_harvested(self, short_batch):
         """P_total = P_end + P_harvested_during (not subtracted)."""
-        from penicillin_gym.sim.simulation import compute_batch_statistics
+        from penicillinx.sim.simulation import compute_batch_statistics
         stats = compute_batch_statistics(short_batch, h=0.2)
         expected = (stats.penicillin_harvested_end_of_batch
                     + stats.penicillin_harvested_during_batch)

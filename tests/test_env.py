@@ -3,9 +3,9 @@
 import pytest
 from unittest.mock import patch
 
-from penicillin_gym.env.gym import FermentationEnv
-from penicillin_gym.env.schemas import Action, Observation, RewardInfo
-from penicillin_gym.env.rewards import no_reward, penicillin_yield_reward
+from penicillinx.env.gym import FermentationEnv
+from penicillinx.env.schemas import Action, Observation, RewardInfo
+from penicillinx.env.rewards import no_reward, penicillin_yield_reward
 
 
 @pytest.fixture
@@ -193,21 +193,21 @@ class TestDeterminism:
 class TestSolverFailurePath:
     def test_solver_exception_sets_done(self, fresh_env):
         """RuntimeError from step_simulation → done=True without crashing."""
-        with patch("penicillin_gym.env.gym.step_simulation", side_effect=RuntimeError("ODE diverged")):
+        with patch("penicillinx.env.gym.step_simulation", side_effect=RuntimeError("ODE diverged")):
             obs, reward, done, info = fresh_env.step()
         assert done is True
         assert fresh_env.done is True
 
     def test_solver_value_error_sets_done(self, fresh_env):
         """ValueError from step_simulation (JAX wraps solver failures in ValueError) → done=True."""
-        with patch("penicillin_gym.env.gym.step_simulation", side_effect=ValueError("negative volume")):
+        with patch("penicillinx.env.gym.step_simulation", side_effect=ValueError("negative volume")):
             obs, reward, done, info = fresh_env.step()
         assert done is True
         assert fresh_env.done is True
 
     def test_done_env_returns_without_advancing(self, fresh_env):
         """After done=True, further step() calls return without advancing time."""
-        with patch("penicillin_gym.env.gym.step_simulation", side_effect=RuntimeError("fail")):
+        with patch("penicillinx.env.gym.step_simulation", side_effect=RuntimeError("fail")):
             fresh_env.step()
         obs_before = fresh_env.get_observation()
         obs_after, _, _, _ = fresh_env.step()
@@ -277,7 +277,7 @@ class TestMuXDeclineProtection:
     def test_long_run_no_nan(self):
         """Running 300 steps without NaN verifies muX decline protection is active."""
         import jax.numpy as jnp
-        from penicillin_gym.sim.api import simulate_batch
+        from penicillinx.sim.api import simulate_batch
 
         result = simulate_batch(batch_length=60.0, seed=42)
         assert not bool(jnp.isnan(result.data.P.y).any()), "NaN in penicillin (muX decline protection may be broken)"
@@ -285,7 +285,7 @@ class TestMuXDeclineProtection:
 
     def test_constants_consistency(self):
         """MUX threshold constants must be self-consistent."""
-        from penicillin_gym.sim.constants import (
+        from penicillinx.sim.constants import (
             MUX_HISTORY_LENGTH,
             MUX_REDUCTION_STEP_THRESHOLD,
             MUX_DECLINING_COUNT_THRESHOLD,
@@ -300,8 +300,8 @@ class TestPenicillinRewardEdgeCases:
     """T5: penicillin_yield_reward edge cases."""
 
     def test_decreasing_penicillin_gives_negative_reward(self):
-        from penicillin_gym.env.rewards import penicillin_yield_reward
-        from penicillin_gym.env.schemas import Observation
+        from penicillinx.env.rewards import penicillin_yield_reward
+        from penicillinx.env.schemas import Observation
 
         def _make_obs(p):
             return Observation(
@@ -321,8 +321,8 @@ class TestPenicillinRewardEdgeCases:
         assert reward.components["delta_P"] < 0.0
 
     def test_zero_delta_gives_zero_reward(self):
-        from penicillin_gym.env.rewards import penicillin_yield_reward
-        from penicillin_gym.env.schemas import Observation
+        from penicillinx.env.rewards import penicillin_yield_reward
+        from penicillinx.env.schemas import Observation
 
         def _make_obs(p):
             return Observation(

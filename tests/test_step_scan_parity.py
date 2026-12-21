@@ -26,7 +26,7 @@ import jax.random as jr
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.constants import (
+from penicillinx.sim.constants import (
     ODE_RTOL,
     ODE_ATOL,
     OFFLINE_SAMPLE_INTERVAL,
@@ -37,21 +37,21 @@ from penicillin_gym.sim.constants import (
     TEMP_HEAT_KP, TEMP_HEAT_TI, TEMP_HEAT_TD,
     PAA_PI_HOLDOFF_H,
 )
-from penicillin_gym.sim.core.types import (
+from penicillinx.sim.core.types import (
     ControlFlags,
     InitialConditions,
     SimulationState,
 )
-from penicillin_gym.sim.core.parameters import (
+from penicillinx.sim.core.parameters import (
     create_randomized_initial_conditions,
     create_parameters_with_variation,
 )
-from penicillin_gym.sim.disturbances.generator import (
+from penicillinx.sim.disturbances.generator import (
     create_zero_disturbances,
     generate_disturbances_simple,
 )
-from penicillin_gym.sim.simulation import prepare_scan_inputs, run_scan
-from penicillin_gym.sim.step import (
+from penicillinx.sim.simulation import prepare_scan_inputs, run_scan
+from penicillinx.sim.step import (
     Disturbances,
     FaultOverrides,
     PAAPIConfig,
@@ -187,7 +187,7 @@ def _seed_stepper_to_match_scan_carry(
       - Fc_prev = Fh_prev = 1e-4 (scan path warm-starts cooling/heating)
       - k = 1 (MATLAB 1-indexed; scan_body emits k <= 2 branch on first call)
     """
-    from penicillin_gym.sim.core.types import StateIndex
+    from penicillinx.sim.core.types import StateIndex
 
     pH_H0 = state_arr[StateIndex.pH_H]
     T0    = state_arr[StateIndex.T]

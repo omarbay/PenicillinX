@@ -6,13 +6,13 @@ produces finite values for one tick under defaults.
 """
 import jax.numpy as jnp
 
-from penicillin_gym.sim.core.types import InitialConditions, SimulationState
-from penicillin_gym.sim.core.parameters import ModelParameters
-from penicillin_gym.sim.step import (
+from penicillinx.sim.core.types import InitialConditions, SimulationState
+from penicillinx.sim.core.parameters import ModelParameters
+from penicillinx.sim.step import (
     step, init_stepper, default_paa_pi_config,
     PIDLoopGains, PIDGains,
 )
-from penicillin_gym.sim.control.sbc import sbc_step_inputs
+from penicillinx.sim.control.sbc import sbc_step_inputs
 
 
 def _gains() -> PIDGains:

@@ -8,14 +8,14 @@ from typing import Dict
 import time
 
 
-from penicillin_gym.sim.core.types import (
+from penicillinx.sim.core.types import (
     InitialConditions,
     ControlFlags,
     BatchData,
 )
-from penicillin_gym.sim.core.parameters import ModelParameters
-from penicillin_gym.sim.disturbances.generator import DisturbanceArrays
-from penicillin_gym.sim.simulation import indpensim
+from penicillinx.sim.core.parameters import ModelParameters
+from penicillinx.sim.disturbances.generator import DisturbanceArrays
+from penicillinx.sim.simulation import indpensim
 from precision_tol import in_float32
 
 class TestOracle:

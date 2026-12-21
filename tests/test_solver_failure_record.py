@@ -8,8 +8,8 @@ a completed one.
 
 import pytest
 
-from penicillin_gym.env.gym import FermentationEnv
-from penicillin_gym.sim.api import SolverFailure
+from penicillinx.env.gym import FermentationEnv
+from penicillinx.sim.api import SolverFailure
 
 
 def test_fresh_stepper_has_no_failure_recorded():
@@ -20,7 +20,7 @@ def test_fresh_stepper_has_no_failure_recorded():
 
 def test_natural_completion_records_no_failure():
     """A short batch run to its end must leave solver_failure None."""
-    from penicillin_gym.sim.api import (
+    from penicillinx.sim.api import (
         SimulationConfig,
         create_stepper,
         stepper_to_batch_result,
@@ -57,7 +57,7 @@ def test_failure_record_round_trips_to_dict():
 
 def test_env_records_a_failure_when_the_step_raises(monkeypatch):
     """Force step_simulation to raise and check the env records why."""
-    import penicillin_gym.env.gym as gym_mod
+    import penicillinx.env.gym as gym_mod
 
     env = FermentationEnv(seed=0)
     env.reset()
@@ -67,7 +67,7 @@ def test_env_records_a_failure_when_the_step_raises(monkeypatch):
 
     monkeypatch.setattr(gym_mod, "step_simulation", boom)
 
-    from penicillin_gym.env.schemas import Action
+    from penicillinx.env.schemas import Action
 
     _, _, done, _ = env.step(Action(n_steps=1))
 

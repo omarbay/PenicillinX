@@ -25,7 +25,7 @@ import pytest
 # Importing the precision module alone builds no arrays, so taking the default
 # from there is safe and keeps the suite honest: a bare `pytest` exercises the
 # configuration users actually get.
-from penicillin_gym.precision import DEFAULT_PRECISION
+from penicillinx.precision import DEFAULT_PRECISION
 
 _PRECISION = os.environ.get(
     "PENICILLINX_PRECISION", DEFAULT_PRECISION
@@ -91,7 +91,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 def pytest_report_header(config):
-    line = f"penicillin_gym precision: {_PRECISION}"
+    line = f"penicillinx precision: {_PRECISION}"
     if _NO_SKIP and _PRECISION != "float64":
         line += " (MATLAB-parity tests NOT skipped: measuring drift, failures expected)"
     return line
@@ -106,19 +106,19 @@ def precision():
 @pytest.fixture(scope="session")
 def default_params():
     """Default ModelParameters instance, shared across the test session."""
-    from penicillin_gym.sim.core.parameters import ModelParameters
+    from penicillinx.sim.core.parameters import ModelParameters
     return ModelParameters()
 
 
 @pytest.fixture(scope="session")
 def default_x0():
     """Default InitialConditions instance, shared across the test session."""
-    from penicillin_gym.sim.core.types import InitialConditions
+    from penicillinx.sim.core.types import InitialConditions
     return InitialConditions()
 
 
 @pytest.fixture(scope="session")
 def default_ctrl_flags():
     """Default ControlFlags instance, shared across the test session."""
-    from penicillin_gym.sim.core.types import ControlFlags
+    from penicillinx.sim.core.types import ControlFlags
     return ControlFlags()

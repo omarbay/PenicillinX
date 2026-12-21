@@ -4,12 +4,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from penicillin_gym.sim.control.sbc import (
+from penicillinx.sim.control.sbc import (
     SBCTable, SBCInputs, DEFAULT_SBC_TABLE,
     DEFAULT_RECIPES, get_sbc_inputs, get_sbc_inputs_jax,
     sbc_step_inputs,
 )
-from penicillin_gym.sim.step import (
+from penicillinx.sim.step import (
     StepInputs, default_paa_pi_config, PIDLoopGains, PIDGains,
 )
 

@@ -10,7 +10,7 @@ MATLAB fault types (from fctrl_indpensim.m lines 330-410):
 All windows are INCLUSIVE on both ends (MATLAB uses >= start && <= end).
 """
 import pytest
-from penicillin_gym.sim.control.faults import apply_faults, FaultApplicationResult
+from penicillinx.sim.control.faults import apply_faults, FaultApplicationResult
 
 # Nominal actuator values (passed as inputs; faults override specific ones)
 NOM_FS = 50.0

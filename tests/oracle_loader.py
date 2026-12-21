@@ -12,13 +12,13 @@ from pathlib import Path
 import jax.numpy as jnp
 import scipy.io as sio
 
-from penicillin_gym.sim.core.types import ControlFlags, InitialConditions
-from penicillin_gym.sim.core.parameters import ModelParameters
-from penicillin_gym.sim.disturbances.generator import DisturbanceArrays
+from penicillinx.sim.core.types import ControlFlags, InitialConditions
+from penicillinx.sim.core.parameters import ModelParameters
+from penicillinx.sim.disturbances.generator import DisturbanceArrays
 
 #: Per-case MATLAB references, kept in-tree so the parity tests run from a
 #: bare clone, the same way tests/oracle_data.mat already is.
-#: scripts/matlab_oracle_cases.m regenerates them; copy its output here.
+#: Recorded reference trajectories, checked in as test data.
 #: The IndPenSim source tree is used as a fallback when this package is
 #: checked out next to it.
 ORACLE_CASES_DIR = Path(__file__).resolve().parent / "oracle_cases"

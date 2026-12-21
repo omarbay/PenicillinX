@@ -12,7 +12,7 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from penicillin_gym.env import FermentationEnv, Action, penicillin_yield_reward
+from penicillinx.env import FermentationEnv, Action, penicillin_yield_reward
 
 
 def simple_agent(obs):

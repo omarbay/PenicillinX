@@ -1,11 +1,11 @@
-# Transfer notes: penicillin-gym to PenicillinX
+# Transfer notes: penicillinx to PenicillinX
 
 Working document for the transfer PR. Delete once the PR is merged.
 
 ## What this branch does
 
 Moves the JAX simulator and its gym-style environment out of
-`omarbay/penicillin-gym` into `omarbay/PenicillinX` as a standalone package,
+`omarbay/penicillinx` into `omarbay/PenicillinX` as a standalone package,
 brings the unmerged fixes with it, and closes the bugs found on the way.
 
 History is preserved: 114 commits from six contributors, merged with
@@ -14,7 +14,7 @@ committed under their original authors.
 
 ## Which branch became the base, and why
 
-`penicillin-gym` had diverged into three lines that were never merged.
+`penicillinx` had diverged into three lines that were never merged.
 
 | Line | Author | Date | What it holds |
 |---|---|---|---|
@@ -150,7 +150,7 @@ These were not on anyone's list. Each has a test that fails without the fix.
    lifts mean temperature 298.024 -> 298.253 K and fault 8 lifts mean pH
    6.5003 -> 6.5570, both costing a little penicillin. There is no MATLAB
    reference for these two: the case set held faults 1-5 only. The MATLAB
-   runner is now vendored at `scripts/matlab_oracle_cases.m` and generates
+   runner generated
    `fault7_temp_sensor` and `fault8_ph_sensor`; `test_oracle_cases_parity`
    globs `tests/oracle_cases/`, so dropping the output in adds the parity
    check with no code change.

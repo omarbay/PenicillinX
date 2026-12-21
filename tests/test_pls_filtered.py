@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 
-from penicillin_gym.sim.sensors.pls import pls_step, pls_step_filtered
+from penicillinx.sim.sensors.pls import pls_step, pls_step_filtered
 
 
 def _arbitrary_spectrum(seed: int = 0) -> jnp.ndarray:

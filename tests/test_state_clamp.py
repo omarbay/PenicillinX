@@ -12,14 +12,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.constants import (
+from penicillinx.sim.constants import (
     DO2_CHECK_THRESHOLD,
     DO2_CLAMP_VALUE,
     STATE_CLAMP_COUNT,
     STATE_CLAMP_MIN,
 )
-from penicillin_gym.sim.core.solver import _clamp_state
-from penicillin_gym.sim.core.types import StateIndex
+from penicillinx.sim.core.solver import _clamp_state
+from penicillinx.sim.core.types import StateIndex
 
 N_STATES = 33
 

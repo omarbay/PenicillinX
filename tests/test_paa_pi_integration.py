@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 
-from penicillin_gym.precision import get_precision
-from penicillin_gym.sim.api import (
+from penicillinx.precision import get_precision
+from penicillinx.sim.api import (
     SimulationConfig,
     create_stepper,
     step_simulation,
@@ -116,7 +116,7 @@ class TestStepSimulationPaaArgs:
         cfg = SimulationConfig(seed=9, raman_enabled=True, batch_length=10.0)
         s = create_stepper(cfg)
         # Step 5h. Default holdoff is 25h, so Fpaa must come from SBC.
-        from penicillin_gym.sim.control.sbc import get_fpaa_setpoint
+        from penicillinx.sim.control.sbc import get_fpaa_setpoint
         for k in range(1, int(5.0 / s.h) + 1):
             s = step_simulation(s)
             expected = get_fpaa_setpoint(k)
@@ -147,7 +147,7 @@ class TestStepSimulationPaaInputsBranch:
     """The PAA PI is bypassed when the caller passes their own ControlInputs."""
 
     def test_inputs_branch_unaffected(self):
-        from penicillin_gym.sim.core.types import ControlInputs
+        from penicillinx.sim.core.types import ControlInputs
         cfg = SimulationConfig(seed=12, raman_enabled=True, batch_length=30.0)
         s = create_stepper(cfg)
         # Run past holdoff to make sure even active PI is bypassed.
@@ -231,7 +231,7 @@ class TestOracleComparison:
 
     def test_single_step_arithmetic_matches_matlab(self):
         # Inputs chosen to exercise integral term (non-zero error history).
-        from penicillin_gym.sim.control.paa_pi import compute_fpaa, resolve_paa_config
+        from penicillinx.sim.control.paa_pi import compute_fpaa, resolve_paa_config
 
         cfg = resolve_paa_config(
             setpoint=1200.0, kp=0.1, ti=0.5, td=0.0,

@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from penicillin_gym.sim.sensors.raman import _baseline, _gaussian_peak, WAVENUMBER_MAX
+from penicillinx.sim.sensors.raman import _baseline, _gaussian_peak, WAVENUMBER_MAX
 
 
 class TestBaseline:
@@ -50,7 +50,7 @@ class TestGaussianPeak:
         assert peak[-1] < 1e-10
 
 
-from penicillin_gym.sim.sensors.raman import (
+from penicillinx.sim.sensors.raman import (
     load_reference_spectrum,
     raman_step_noise_free,
     _smooth_matlab,
@@ -76,7 +76,7 @@ class TestReferenceSpectrum:
         """Loader must return bit-identical contents to the .npy fixture."""
         from pathlib import Path
         ref = np.asarray(load_reference_spectrum())
-        disk = np.load(Path(__file__).parents[1] / "src" / "penicillin_gym"
+        disk = np.load(Path(__file__).parents[1] / "src" / "penicillinx"
                        / "sim" / "sensors" / "data" / "reference_spectra.npy")
         np.testing.assert_array_equal(ref, disk)
 

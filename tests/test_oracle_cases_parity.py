@@ -1,7 +1,7 @@
 """Trajectory parity against the per-case MATLAB references.
 
 tests/oracle_cases holds MATLAB runs for faults 1-5 and two inhibition
-modes, produced by scripts/matlab_oracle_cases.m. Until now nothing read
+modes, recorded as test data. Until now nothing read
 them: test_fault_parity.py checks only that the fault *windows* fire at the
 right sample, never that the resulting trajectory matches, and test_oracle.py
 covers the single no-fault case. These are the trajectory checks.
@@ -18,8 +18,8 @@ import pytest
 
 from oracle_loader import ORACLE_CASES_DIR, load_case
 from precision_tol import in_float32
-from penicillin_gym.sim.core.types import StateIndex
-from penicillin_gym.sim.simulation import indpensim
+from penicillinx.sim.core.types import StateIndex
+from penicillinx.sim.simulation import indpensim
 
 RTOL = 3e-2
 ATOL = 1e-2
