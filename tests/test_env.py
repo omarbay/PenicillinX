@@ -233,9 +233,12 @@ class TestActionBoundsValidation:
         with pytest.raises(ValueError, match="ph_setpoint"):
             fresh_env.step(Action(mode="setpoint", ph_setpoint=15.0))
 
-    def test_pressure_below_min(self, fresh_env):
+    def test_pressure_above_max(self, fresh_env):
+        """Range is [0, 1.2] bar, covering the recipe setpoints 0.6-1.1
+        (fctrl_indpensim.m:244). 1.5 bar is off the envelope and was wrongly
+        accepted under the old [0.5, 2.0] range."""
         with pytest.raises(ValueError, match="pressure"):
-            fresh_env.step(Action(mode="setpoint", pressure=0.1))
+            fresh_env.step(Action(mode="setpoint", pressure=1.5))
 
     def test_harvest_positive_raises(self, fresh_env):
         """fremoved must be non-positive (internal convention: negative = outflow)."""
@@ -305,7 +308,8 @@ class TestPenicillinRewardEdgeCases:
                 step=1, time_hours=1.0, done=False,
                 penicillin=p, biomass=1.0, substrate=1.0,
                 dissolved_oxygen=5.0, ph=6.5, temperature=297.0,
-                volume=100.0, viscosity=4.0, co2_offgas=0.5, o2_offgas=0.2,
+                volume=100.0, weight=110.0, viscosity=4.0,
+                co2_offgas=0.5, o2_offgas=0.2,
                 paa=100.0, nh3=50.0, mu_x=0.1, mu_p=0.04,
                 a0=0.3, a1=0.4, a3=0.2, a4=0.1,
             )
@@ -325,7 +329,8 @@ class TestPenicillinRewardEdgeCases:
                 step=1, time_hours=1.0, done=False,
                 penicillin=p, biomass=1.0, substrate=1.0,
                 dissolved_oxygen=5.0, ph=6.5, temperature=297.0,
-                volume=100.0, viscosity=4.0, co2_offgas=0.5, o2_offgas=0.2,
+                volume=100.0, weight=110.0, viscosity=4.0,
+                co2_offgas=0.5, o2_offgas=0.2,
                 paa=100.0, nh3=50.0, mu_x=0.1, mu_p=0.04,
                 a0=0.3, a1=0.4, a3=0.2, a4=0.1,
             )
