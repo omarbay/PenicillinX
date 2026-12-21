@@ -110,10 +110,13 @@ obs = env.reset()
 done = False
 while not done:
     action = Action(fs_feed_rate=80.0, t_setpoint=298.0, n_steps=25)
-    obs, reward, done, info = env.step(action)
+    obs, reward_info, done, info = env.step(action)
 
-print(obs.time_hours, obs.penicillin)
+print(obs.time_hours, obs.penicillin, reward_info.total)
 ```
+
+`step` hands back a `RewardInfo`, not a bare number. The scalar is
+`reward_info.total`, and `reward_info.components` breaks it down per term.
 
 `n_steps` on the action is how many 0.2 h solver steps one agent step covers.
 At 25 the agent decides every 5 hours, which is 46 decisions per batch.
